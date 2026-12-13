@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Splash/first-frame theme; Compose theme takes over in MainActivity. -->
+    <style name="Theme.OpenCodeMobile" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#161616</item>
+        <item name="android:statusBarColor">#161616</item>
+        <item name="android:navigationBarColor">#161616</item>
+    </style>
+</resources>

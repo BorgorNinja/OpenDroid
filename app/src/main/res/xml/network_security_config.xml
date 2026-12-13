@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  OpenCode servers on a LAN/Tailscale/emulator serve plain HTTP by default, so
+  cleartext is allowed. Prefer an HTTPS reverse proxy / Tailscale for anything
+  beyond a trusted network; never expose `opencode serve` directly to the internet.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
