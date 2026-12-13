@@ -62,6 +62,21 @@ data class PermissionUi(
     val subtitle: String get() = resources.firstOrNull() ?: message ?: ""
 }
 
+/**
+ * Which backend drives the app:
+ *  - [Standalone] — the phone calls an OpenAI-compatible LLM API directly with
+ *    the user's API key (OpenCode Console/Zen key or any provider key). No
+ *    computer, no pairing. This is the default path.
+ *  - [Server] — talk to a running OpenCode server (`opencode serve`/`service`)
+ *    on a LAN/Tailscale/tunnel, which executes tools on that machine.
+ *  - [Demo] — scripted offline agent with seeded sessions.
+ */
+enum class AppMode(val label: String) {
+    Standalone("Standalone"),
+    Server("My computer"),
+    Demo("Demo"),
+}
+
 /** Built-in agents. Colours come from theme.json `agent-*-solid`. */
 enum class Agent(val id: String, val label: String, val description: String) {
     Build("build", "Build", "Default agent — edits, runs tools, asks permission"),

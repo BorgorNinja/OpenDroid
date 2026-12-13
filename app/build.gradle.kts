@@ -33,7 +33,7 @@ android {
         // e.g. v0.2.1 -> versionName "0.2.1", versionCode 2001. Local builds
         // fall back to 0.1.0 / 1. The in-app updater compares versionCode.
         versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.2.0"
         buildConfigField("String", "UPDATE_REPOSITORY", "\"${project.findProperty("updateRepository") as String? ?: ""}\"")
     }
 

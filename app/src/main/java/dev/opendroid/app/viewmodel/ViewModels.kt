@@ -52,8 +52,9 @@ class SessionListViewModel(
         val repo = container.repositoryFor(settings)
         _state.update {
             it.copy(
-                loading = true, demoMode = settings.demoMode || !settings.hasServer,
-                serverLabel = if (settings.demoMode || !settings.hasServer) "Demo mode" else settings.serverUrl,
+                loading = true,
+                demoMode = repo === container.demoRepository,
+                serverLabel = repo.label,
             )
         }
         try {
@@ -138,7 +139,7 @@ class ChatViewModel(
                     val after = _state.value.refetchTick
                     // Server is authoritative: resync on server.connected / idle
                     // (demo mode keeps the streamed transcript instead).
-                    if (after != before && _state.value.connection != dev.opendroid.app.domain.ConnectionState.Demo) {
+                    if (after != before && !repo.isLocal) {
                         lastRefetchTick = after
                         refetchMessages()
                     }
@@ -158,9 +159,9 @@ class ChatViewModel(
                 } else {
                     dev.opendroid.app.domain.ConnectionState.Connecting
                 },
-                connectionDetail = if (repo === container.demoRepository) "Demo mode" else settings.serverUrl,
+                connectionDetail = repo.label,
                 agentId = settings.agentId,
-                modelRef = settings.modelRef.ifBlank { it.modelRef },
+                modelRef = settings.modelRef.ifBlank { settings.llmModel.ifBlank { it.modelRef } },
             )
         }
         try {
@@ -205,28 +206,31 @@ class ChatViewModel(
     fun send(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        val optimistic = ChatMessage(
+        // Local backends (standalone/demo) store the user message themselves
+        // and echo it as a message.updated event — no optimistic copy needed.
+        // Remote: optimistic copy now, replaced by the server transcript on
+        // the refetch that follows idle/server.connected.
+        val optimistic = if (repo.isLocal) null else ChatMessage(
             id = "local-${UUID.randomUUID()}",
             kind = MessageKind.User, text = trimmed,
             timeCreated = System.currentTimeMillis(), finished = true,
         )
-        _state.update { it.copy(messages = it.messages + optimistic, busy = true, error = null) }
+        _state.update {
+            it.copy(
+                messages = if (optimistic != null) it.messages + optimistic else it.messages,
+                busy = true, error = null,
+            )
+        }
         viewModelScope.launch {
             try {
                 repo.sendPrompt(sessionID, trimmed)
-                // Remote: the delivered user message arrives via refetch on
-                // idle/connected; demo: the repo stores its own copy, and demo
-                // mode skips refetch — drop the optimistic twin then.
-                if (repo === container.demoRepository) {
-                    _state.update { st ->
-                        st.copy(messages = st.messages.filterNot { it.id == optimistic.id })
-                    }
-                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
                         busy = false, error = e.message,
-                        messages = it.messages.filterNot { m -> m.id == optimistic.id },
+                        messages = if (optimistic != null) {
+                            it.messages.filterNot { m -> m.id == optimistic.id }
+                        } else it.messages,
                     )
                 }
             }
@@ -297,15 +301,57 @@ class SettingsViewModel(
             _state.update { it.copy(busy = true, error = null) }
             try {
                 container.settings.setServer(url, password)
-                _state.update { it.copy(busy = false, message = "Saved. Demo mode off — reconnecting…") }
+                _state.update { it.copy(busy = false, message = "Saved — connecting to your server…") }
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, error = e.message) }
             }
         }
     }
 
-    fun setDemoMode(enabled: Boolean) {
-        viewModelScope.launch { container.settings.setDemoMode(enabled) }
+    fun setMode(mode: dev.opendroid.app.domain.AppMode) {
+        viewModelScope.launch { container.settings.setMode(mode) }
+    }
+
+    fun saveStandalone(baseUrl: String, apiKey: String, model: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, error = null, message = null) }
+            try {
+                container.settings.setStandalone(baseUrl, apiKey, model)
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        message = if (apiKey.isBlank()) "Saved. Add a key to activate Standalone (showing Demo until then)."
+                        else "Standalone active — no computer needed.",
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, error = e.message) }
+            }
+        }
+    }
+
+    /** Test the typed standalone values without saving (GET {base}/models). */
+    fun testStandalone(baseUrl: String, apiKey: String, model: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, error = null, message = null) }
+            try {
+                val probe = dev.opendroid.app.data.direct.DirectLlmRepository(
+                    context = container.applicationContext,
+                    settings = {
+                        AppSettings(
+                            mode = dev.opendroid.app.domain.AppMode.Standalone,
+                            llmBaseUrl = baseUrl.trim(),
+                            llmApiKey = apiKey.trim(),
+                            llmModel = model.trim(),
+                        )
+                    },
+                )
+                val summary = probe.testConnection()
+                _state.update { it.copy(busy = false, message = summary) }
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, error = e.message) }
+            }
+        }
     }
 
     fun setTheme(mode: AppThemeMode) {
@@ -323,7 +369,10 @@ class SettingsViewModel(
             try {
                 val probe = RemoteAgentRepository(
                     settings = {
-                        AppSettings(serverUrl = url.trim(), password = password, demoMode = false)
+                        AppSettings(
+                            mode = dev.opendroid.app.domain.AppMode.Server,
+                            serverUrl = url.trim(), password = password,
+                        )
                     }
                 )
                 val summary = probe.testConnection()

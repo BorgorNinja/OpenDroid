@@ -45,6 +45,7 @@ import dev.opendroid.app.BuildConfig
 import dev.opendroid.app.data.Updater
 import dev.opendroid.app.data.settings.AppSettings
 import dev.opendroid.app.domain.Agent
+import dev.opendroid.app.domain.AppMode
 import dev.opendroid.app.domain.Prompts
 import dev.opendroid.app.ui.theme.AppThemeMode
 import dev.opendroid.app.ui.theme.LocalOcPalette
@@ -66,6 +67,9 @@ fun SettingsScreen(
     var url by remember(settings.serverUrl) { mutableStateOf(settings.serverUrl) }
     var password by remember(settings.password) { mutableStateOf(settings.password) }
     var pairing by remember { mutableStateOf("") }
+    var llmKey by remember(settings.llmApiKey) { mutableStateOf(settings.llmApiKey) }
+    var llmBase by remember(settings.llmBaseUrl) { mutableStateOf(settings.llmBaseUrl) }
+    var llmModel by remember(settings.llmModel) { mutableStateOf(settings.llmModel) }
 
     BackHandler(onBack = onBack)
     Scaffold(
@@ -90,55 +94,138 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // ---- Server ---------------------------------------------------
-            SectionTitle("OpenCode server")
-            Text(
-                "Run `opencode serve --hostname 0.0.0.0 --port 4096` on your computer (or use `opencode pair`), " +
-                    "then point OpenDroid at it. The phone never executes tools itself — the server does, in its project directory.",
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.textMuted,
-            )
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                label = { Text("Server URL") },
-                placeholder = { Text("http://192.168.1.10:4096") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Server password / pairing token") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { viewModel.saveServer(url, password) },
-                    modifier = Modifier.weight(1f),
-                    enabled = !ui.busy,
-                ) { Text("Save & connect") }
-                Button(
-                    onClick = { viewModel.testConnection(url, password) },
-                    modifier = Modifier.weight(1f),
-                    enabled = !ui.busy,
-                ) { Text("Test connection") }
+            // ---- Mode ------------------------------------------------------
+            SectionTitle("How OpenDroid runs")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppMode.entries.forEach { mode ->
+                    val selected = settings.mode == mode
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) palette.bgBase else palette.textMuted,
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(if (selected) palette.accent else palette.layer2)
+                            .clickable { viewModel.setMode(mode) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
             }
-            OutlinedTextField(
-                value = pairing,
-                onValueChange = { pairing = it },
-                label = { Text("Pairing link or code (opencode pair)") },
-                placeholder = { Text("http://host:port/auth/connect/…") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = { viewModel.redeemPairing(pairing, url) },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !ui.busy && pairing.isNotBlank(),
-            ) { Text("Redeem pairing code") }
+
+            when (settings.mode) {
+                AppMode.Standalone -> {
+                    Text(
+                        "Runs entirely on your phone — no computer, no pairing. Paste an OpenCode Console API key " +
+                            "(opencode.ai/console → Account → Personal API keys, looks like `oc_sk_…`) " +
+                            "or any OpenAI-compatible API key, pick a model, done.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                    OutlinedTextField(
+                        value = llmKey,
+                        onValueChange = { llmKey = it },
+                        label = { Text("API key") },
+                        placeholder = { Text("oc_sk_…") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = llmModel,
+                        onValueChange = { llmModel = it },
+                        label = { Text("Model") },
+                        placeholder = { Text("gpt-5-nano") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = llmBase,
+                        onValueChange = { llmBase = it },
+                        label = { Text("Endpoint base URL") },
+                        placeholder = { Text("https://opencode.ai/inference") },
+                        supportingText = {
+                            Text("OpenCode Console pay-as-you-go. Go plans: https://opencode.ai/inference/go — or any OpenAI-compatible base, e.g. https://api.openai.com/v1")
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { viewModel.saveStandalone(llmBase, llmKey, llmModel) },
+                            modifier = Modifier.weight(1f),
+                            enabled = !ui.busy,
+                        ) { Text("Save & use standalone") }
+                        Button(
+                            onClick = { viewModel.testStandalone(llmBase, llmKey, llmModel) },
+                            modifier = Modifier.weight(1f),
+                            enabled = !ui.busy,
+                        ) { Text("Test key") }
+                    }
+                    Text(
+                        "Chats are saved on this device only. The model can only talk — file/shell tools need “My computer” mode below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textFaint,
+                    )
+                }
+                AppMode.Server -> {
+                    Text(
+                        "Advanced: run `opencode serve --hostname 0.0.0.0 --port 4096` on your computer " +
+                            "(or use `opencode pair`), then point OpenDroid at it. The computer executes tools " +
+                            "in its project directory; the phone is a remote terminal.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("Server URL") },
+                        placeholder = { Text("http://192.168.1.10:4096") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Server password / pairing token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { viewModel.saveServer(url, password) },
+                            modifier = Modifier.weight(1f),
+                            enabled = !ui.busy,
+                        ) { Text("Save & connect") }
+                        Button(
+                            onClick = { viewModel.testConnection(url, password) },
+                            modifier = Modifier.weight(1f),
+                            enabled = !ui.busy,
+                        ) { Text("Test connection") }
+                    }
+                    OutlinedTextField(
+                        value = pairing,
+                        onValueChange = { pairing = it },
+                        label = { Text("Pairing link or code (opencode pair)") },
+                        placeholder = { Text("http://host:port/auth/connect/…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = { viewModel.redeemPairing(pairing, url) },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !ui.busy && pairing.isNotBlank(),
+                    ) { Text("Redeem pairing code") }
+                }
+                AppMode.Demo -> {
+                    Text(
+                        "Scripted agent with seeded sessions. No network, no real model, no file edits — " +
+                            "just try the UI. Switch to Standalone and add a key for real answers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                }
+            }
 
             ui.message?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = palette.success)
@@ -147,14 +234,8 @@ fun SettingsScreen(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = palette.danger)
             }
 
-            // ---- Mode / appearance ---------------------------------------
-            SectionTitle("Mode & appearance")
-            SettingSwitchRow(
-                title = "Demo mode",
-                subtitle = "Scripted agent with seeded sessions. No server, no network, no real file edits.",
-                checked = settings.demoMode,
-                onCheckedChange = { viewModel.setDemoMode(it) },
-            )
+            // ---- Appearance ----------------------------------------------
+            SectionTitle("Appearance")
             Text("Theme", style = MaterialTheme.typography.labelLarge, color = palette.textBase)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppThemeMode.entries.forEach { mode ->
@@ -193,7 +274,7 @@ fun SettingsScreen(
             Text(
                 "OpenCode's own prompt assembly (base + per-model variants like gpt.txt / anthropic.txt, " +
                     "tool guidance, env block), ported verbatim from upstream assets. " +
-                    "When connected, your server builds the real prompt — this preview shows what it sends.",
+                    "Standalone mode builds this on-device and sends it with every request; Server mode's server builds its own.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textMuted,
             )
@@ -262,8 +343,9 @@ fun SettingsScreen(
             Text(
                 "OpenDroid is an unofficial Android client for OpenCode, ported from the OpenCode desktop design " +
                     "and system prompts (MIT, Copyright (c) 2025 opencode). Not built by or affiliated with the OpenCode team.\n\n" +
-                    "Security: the password/token is stored in app preferences (plaintext) in v1 — use it only on trusted " +
-                    "networks (LAN/Tailscale) or behind HTTPS, and never expose `opencode serve` directly to the internet.",
+                    "Security: your API key / server password is stored in app preferences (plaintext) in v1. " +
+                    "Standalone calls go straight to the provider over HTTPS; for Server mode use LAN/Tailscale/HTTPS " +
+                    "and never expose `opencode serve` directly to the internet.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textMuted,
             )
@@ -309,7 +391,7 @@ fun PromptViewerScreen(settings: AppSettings, onBack: () -> Unit) {
     val palette = LocalOcPalette.current
     val context = LocalContext.current
     BackHandler(onBack = onBack)
-    var modelId by remember { mutableStateOf(settings.modelRef.substringAfter('/', "gpt-5")) }
+    var modelId by remember { mutableStateOf(settings.llmModel.ifBlank { settings.modelRef.substringAfter('/', "gpt-5") }) }
     val prompt = remember(modelId, settings.agentId) {
         val agentSystem = when (settings.agentId) {
             "explore" -> Prompts.EXPLORE_SYSTEM

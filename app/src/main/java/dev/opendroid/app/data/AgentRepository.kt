@@ -8,16 +8,24 @@ import dev.opendroid.app.domain.ServerEvent
 import dev.opendroid.app.domain.SessionItem
 import kotlinx.coroutines.flow.Flow
 
-/** What the UI needs from an agent backend. Two implementations:
+/** What the UI needs from an agent backend. Three implementations:
+ *  - [dev.opendroid.app.data.direct.DirectLlmRepository] — standalone: the
+ *    phone calls an OpenAI-compatible LLM API directly with the user's API
+ *    key (OpenCode Console `oc_sk_...` or any provider key). No computer.
  *  - [dev.opendroid.app.data.remote.RemoteAgentRepository] — a real OpenCode
- *    server over HTTP + SSE (`/api/...`).
- *  - [dev.opendroid.app.data.demo.DemoAgentRepository] — standalone scripted
- *    agent (default until a server is configured), exercising permissions,
- *    tool cards and diffs with no network.
+ *    server over HTTP + SSE (`/api/...`), executing tools on that machine.
+ *  - [dev.opendroid.app.data.demo.DemoAgentRepository] — scripted offline
+ *    agent with seeded sessions, exercising permissions, tool cards and
+ *    diffs with no network.
  */
 interface AgentRepository {
     /** Human-readable describe of the active backend, for banners/labels. */
     val label: String
+
+    /** True for on-device backends (standalone/demo): sessions live locally,
+     *  the server-refetch reconciliation does not apply, and `sendPrompt`
+     *  emits the user message itself instead of relying on an optimistic echo. */
+    val isLocal: Boolean get() = false
 
     suspend fun listSessions(): List<SessionItem>
     suspend fun createSession(title: String?, agentId: String?): SessionItem

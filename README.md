@@ -3,11 +3,15 @@
 An unofficial Android client for [OpenCode](https://opencode.ai) — a mobile port of the
 OpenCode desktop experience, built with **Kotlin + Jetpack Compose (Material 3)**.
 
-OpenDroid connects to a running OpenCode server (`opencode serve` / the OpenCode background
-service) over HTTP + SSE and gives you the desktop session UI on your phone: session list,
-streaming chat timeline with reasoning/tool-call cards, permission prompts, model/agent
-pickers, and diff review. It also ships a fully scripted **Demo mode** (the default until a
-server is configured) so the app is usable and testable with no server at all.
+OpenDroid runs **standalone on your phone**: paste an API key (an OpenCode Console key —
+`oc_sk_…` from [opencode.ai/console](https://opencode.ai/console) → Account → Personal API
+keys — or any OpenAI-compatible provider key) and chat with any model directly, with
+OpenCode's own system prompt, streamed token-by-token into the desktop-style timeline.
+No computer, no pairing, no server required.
+
+It can *also* connect to a running OpenCode server (`opencode serve` / the background
+service) over HTTP + SSE for full tool execution (file edits, shell, diffs) on that machine,
+and ships a scripted **Demo mode** for trying the UI with no key at all.
 
 > OpenDroid is not built by or affiliated with the OpenCode team. It reuses OpenCode's
 > design tokens, system prompts and API contracts under the MIT license (see
@@ -39,12 +43,25 @@ server is configured) so the app is usable and testable with no server at all.
   (reasoning → tool → permission pause → diff → final answer) exercising the real
   reducer/ViewModel paths. No network, no filesystem access.
 
-## Connecting to a real OpenCode server
+## Getting started — Standalone (recommended, no computer needed)
+
+1. Get an API key: sign in at [opencode.ai/console](https://opencode.ai/console), add
+   credits (or a Go subscription), then **Account → Personal API keys → Add API key**.
+   The key looks like `oc_sk_…`. (Any OpenAI-compatible key + base URL also works.)
+2. In OpenDroid: **Settings → Standalone** (the default mode) → paste the key, pick a model
+   (default `gpt-5-nano`), leave the base URL at `https://opencode.ai/inference`
+   (Go plans: `https://opencode.ai/inference/go`) → **Test key**, then **Save & use standalone**.
+3. Start chatting. Sessions are stored on-device; requests go phone → provider over HTTPS
+   with `Authorization: Bearer <key>` and an `x-opencode-session` header, using OpenCode's
+   ported system prompt. The model can talk and reason, but cannot touch files — that needs
+   Server mode below.
+
+## Connecting to an OpenCode server (advanced — full tool execution)
 
 The phone executes nothing itself — the server runs the agent and all tools in its project
-directory; OpenDroid is a remote terminal for it.
+directory; OpenDroid is a remote terminal for it. Switch to **My computer** mode in Settings.
 
-### Option A: pairing (recommended)
+### Option A: pairing
 
 On the computer running OpenCode:
 
@@ -121,7 +138,9 @@ ui/markdown     SimpleMarkdown (block parser + inline spans)
 ui/theme        OC-2 tokens -> Material 3 colour schemes (exact upstream hex values)
 viewmodel       SessionList / Chat / Settings ViewModels
 domain          wire/domain models, tolerant WireParser, pure Reducer, Prompts port
-data/remote     OpenCodeApi (REST + manual SSE), pairing redemption
+data/direct     Standalone DirectLlmRepository (OpenAI-compatible streaming, user's API key)
+data/local      on-device JSON session store for standalone mode
+data/remote     OpenCode server client (REST + manual SSE), pairing redemption
 data/demo       scripted DemoAgentRepository (same contract, real event shapes)
 data/settings   DataStore-backed AppSettings (server, token, demo flag, theme)
 data/Updater    GitHub-Releases check/download/install
@@ -129,8 +148,9 @@ data/Updater    GitHub-Releases check/download/install
 
 Key decisions:
 
-- **One `AgentRepository` interface, two implementations** (remote/demo), selected by
-  settings. The ViewModels never know which is active.
+- **One `AgentRepository` interface, three implementations** (standalone direct-LLM /
+  remote server / demo), selected by the Settings mode picker. The ViewModels never
+  know which is active.
 - **Pure reducer** (`domain/Reducer.kt`) folds `session.*` SSE events into `ChatUiState`,
   mirroring upstream's explicit-state-machine style; exhaustively unit-tested.
 - **Server is authoritative**: on `server.connected` and on idle the client refetches
@@ -138,9 +158,9 @@ Key decisions:
 - **Tolerant wire parsing**: manual `JsonObject` reads with an unknown-part fallback —
   the `/api` surface is experimental upstream, so new server fields must never crash the app.
 - **System prompt**: the upstream prompt files (`system.txt`, `gpt.txt`, …) are copied
-  verbatim into `assets/prompts/` with a Kotlin port of `render()`/`optimize()` routing
-  for Demo mode and the preview. Against a real server the server builds the prompt;
-  the phone only picks agent/model.
+  verbatim into `assets/prompts/` with a Kotlin port of `render()`/`optimize()` routing.
+  Standalone mode builds the prompt on-device (no tools advertised) and sends it with
+  every request; Server mode's server builds its own.
 
 ## Port notes (what came from OpenCode)
 

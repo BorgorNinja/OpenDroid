@@ -42,6 +42,8 @@ class DemoAgentRepository(
 
     override val label: String = "Demo mode (no server)"
 
+    override val isLocal: Boolean = true
+
     private val eventFlow = kotlinx.coroutines.flow.MutableSharedFlow<ServerEvent>(extraBufferCapacity = 256)
     private val counter = AtomicLong(1000)
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -162,8 +164,14 @@ class DemoAgentRepository(
             text = text, timeCreated = now(), finished = true,
         )
         messagesBySession.getOrPut(sessionID) { mutableListOf() }.add(user)
-        emit(ServerEvent("session.inbox.delivered", sessionID, data = buildJsonObject {
+        // Echo the stored user message so the timeline shows it live (the VM
+        // does not add an optimistic copy for local backends).
+        emit(ServerEvent("message.updated", sessionID, data = buildJsonObject {
             put("sessionID", sessionID)
+            put("info", buildJsonObject {
+                put("id", user.id); put("type", "user"); put("text", user.text)
+                put("time", buildJsonObject { put("created", user.timeCreated) })
+            })
         }))
         jobs[sessionID]?.cancel()
         jobs[sessionID] = scope.launch { runScriptedTurn(sessionID, text) }

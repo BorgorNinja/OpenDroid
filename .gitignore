@@ -20,3 +20,4 @@ Thumbs.db
 
 # Upstream reference checkout used during development (not part of this repo)
 opencode-reference/
+.kotlin/

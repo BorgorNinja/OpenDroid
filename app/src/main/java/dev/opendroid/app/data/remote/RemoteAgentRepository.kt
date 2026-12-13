@@ -57,6 +57,8 @@ class RemoteAgentRepository(
 
     override val label: String get() = settings().serverUrl.trimEnd('/')
 
+    override val isLocal: Boolean = false
+
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val jsonMedia = "application/json".toMediaType()
 
