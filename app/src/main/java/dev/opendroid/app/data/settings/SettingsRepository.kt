@@ -15,19 +15,19 @@ import kotlinx.coroutines.flow.stateIn
 
 private val Context.dataStore by preferencesDataStore(name = "opendroid_settings")
 
-/** Default standalone base URL: OpenCode Console (pay-as-you-go) inference
- *  gateway. Chat completions live at `<base>/openai/v1/chat/completions`;
- *  Go subscribers use `https://opencode.ai/inference/go`. Generic
- *  OpenAI-compatible bases (e.g. `https://api.openai.com/v1`) also work —
- *  the direct client derives the path (see DirectLlmRepository). */
-const val DEFAULT_LLM_BASE_URL = "https://opencode.ai/inference"
-const val DEFAULT_LLM_MODEL = "gpt-5-nano"
+/** Fixed OpenCode-Go standalone endpoint. OpenDroid standalone mode is
+ *  OpenCode-Go-only: this endpoint is not user-configurable anywhere, and
+ *  any previously stored base URL is discarded on load. */
+const val GO_LLM_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+const val DEFAULT_LLM_BASE_URL = GO_LLM_BASE_URL
+const val DEFAULT_LLM_MODEL = "deepseek-v4.1-flash"
 
 data class AppSettings(
     val mode: AppMode = AppMode.Standalone,
-    /** Standalone LLM API key (OpenCode Console `oc_sk_...` or a provider key).
+    /** Standalone OpenCode-Go LLM API key.
      *  Stored in DataStore preferences (plaintext) in v1 — see README security notes. */
     val llmApiKey: String = "",
+    /** Fixed OpenCode-Go endpoint ([GO_LLM_BASE_URL]); always [DEFAULT_LLM_BASE_URL], never user-configured. */
     val llmBaseUrl: String = DEFAULT_LLM_BASE_URL,
     val llmModel: String = DEFAULT_LLM_MODEL,
     /** Base URL of a running OpenCode server, e.g. http://192.168.1.10:4096 or a Tailscale/https URL. */
@@ -71,7 +71,10 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         AppSettings(
             mode = mode,
             llmApiKey = llmKey,
-            llmBaseUrl = prefs[KEY_LLM_BASE].orEmpty().ifBlank { DEFAULT_LLM_BASE_URL },
+            // Migration: Go-only fixed endpoint. Any legacy KEY_LLM_BASE value
+            // (old pay-as-you-go/generic URL) is intentionally not read here
+            // and is discarded; the exposed value is always GO_LLM_BASE_URL.
+            llmBaseUrl = GO_LLM_BASE_URL,
             llmModel = prefs[KEY_LLM_MODEL].orEmpty().ifBlank { DEFAULT_LLM_MODEL },
             serverUrl = serverUrl,
             password = prefs[KEY_PASSWORD].orEmpty(),
@@ -87,7 +90,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         store.edit { prefs ->
             prefs[KEY_MODE] = next.mode.name.lowercase()
             prefs[KEY_LLM_KEY] = next.llmApiKey
-            prefs[KEY_LLM_BASE] = next.llmBaseUrl.trim()
+            // Fixed Go endpoint: never persist a caller-supplied base URL.
+            prefs[KEY_LLM_BASE] = GO_LLM_BASE_URL
             prefs[KEY_LLM_MODEL] = next.llmModel.trim()
             prefs[KEY_SERVER_URL] = next.serverUrl.trim()
             prefs[KEY_PASSWORD] = next.password
@@ -100,11 +104,12 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
 
     suspend fun setMode(mode: AppMode) = save { it.copy(mode = mode) }
 
-    suspend fun setStandalone(baseUrl: String, apiKey: String, model: String) =
+    /** Enables Standalone (OpenCode-Go-only) with the fixed [GO_LLM_BASE_URL] endpoint. */
+    suspend fun setStandalone(apiKey: String, model: String) =
         save {
             it.copy(
                 mode = AppMode.Standalone,
-                llmBaseUrl = baseUrl.trim().ifBlank { DEFAULT_LLM_BASE_URL },
+                llmBaseUrl = GO_LLM_BASE_URL,
                 llmApiKey = apiKey.trim(),
                 llmModel = model.trim().ifBlank { DEFAULT_LLM_MODEL },
             )

@@ -34,6 +34,18 @@ data class ModelItem(
     val providerID: String,
     val name: String,
     val family: String? = null,
+    /** Human-readable description (e.g. from the OpenCode-Go `/models` payload); null when unknown. */
+    val description: String? = null,
+    /** Max context window in tokens (`limit.context`); null when unknown. */
+    val contextLimit: Int? = null,
+    /** Max output tokens (`limit.output`); null when unknown. */
+    val outputLimit: Int? = null,
+    /** True when the model accepts image input (`modalities.input` contains "image"). */
+    val vision: Boolean = false,
+    /** True when the model supports reasoning (`capabilities.reasoning.supported`). */
+    val reasoning: Boolean = false,
+    /** True when the model supports tool calling (`capabilities.tools.supported`). */
+    val toolCalling: Boolean = false,
 ) {
     /** `provider/model` string form of a `Model.Ref`. */
     val ref: String get() = "$providerID/$id"

@@ -3,11 +3,12 @@
 An unofficial Android client for [OpenCode](https://opencode.ai) — a mobile port of the
 OpenCode desktop experience, built with **Kotlin + Jetpack Compose (Material 3)**.
 
-OpenDroid runs **standalone on your phone**: paste an API key (an OpenCode Console key —
-`oc_sk_…` from [opencode.ai/console](https://opencode.ai/console) → Account → Personal API
-keys — or any OpenAI-compatible provider key) and chat with any model directly, with
-OpenCode's own system prompt, streamed token-by-token into the desktop-style timeline.
-No computer, no pairing, no server required.
+OpenDroid runs **standalone on your phone** with an
+[OpenCode Go](https://opencode.ai/go) subscription: paste your Go API key (`oc_sk_…` from
+[opencode.ai/console](https://opencode.ai/console) → Account → Personal API keys), the app
+loads your Go models automatically, you pick one, and chat — with OpenCode's own system
+prompt, streamed token-by-token into the desktop-style timeline. The endpoint is fixed
+(`https://opencode.ai/inference/go/openai/v1`). No computer, no pairing, no server required.
 
 It can *also* connect to a running OpenCode server (`opencode serve` / the background
 service) over HTTP + SSE for full tool execution (file edits, shell, diffs) on that machine,
@@ -32,10 +33,16 @@ and ships a scripted **Demo mode** for trying the UI with no key at all.
   collapsible **tool-call cards** (streaming input → running → completed/error, output caps).
 - **Permissions** — upstream-style dock above the composer: **Allow once / Always / Reject**.
 - **Agents & models** — Build / Plan / Explore / General agent picker and a searchable
-  model picker (grouped by the server's model list), applied from the next model call.
+  model picker, applied from the next model call. In Standalone mode the picker lists your
+  OpenCode Go models (loaded automatically from the Go endpoint once you paste your key)
+  and can be switched from chat as well; in Server mode it is grouped by the server's
+  model list.
 - **Review changes** — per-file unified diffs with upstream add/delete token colours.
-- **Settings** — server URL + password/token, pairing-code redemption
-  (`opencode pair` link/code → token), Demo-mode toggle, light/dark/system theme,
+- **Settings** — Standalone: paste your OpenCode Go API key, then pick a model from the
+  searchable list the app loads for you (the endpoint
+  `https://opencode.ai/inference/go/openai/v1` is fixed and shown for reference only — it
+  is not editable) · Server: server URL + password/token, pairing-code redemption
+  (`opencode pair` link/code → token) · Demo-mode toggle, light/dark/system theme,
   default agent, and a **system-prompt preview** showing OpenCode's own prompt assembly.
 - **Updater** — checks GitHub Releases, downloads the release APK, and installs it in place
   (see [Updating](#updating)).
@@ -45,16 +52,20 @@ and ships a scripted **Demo mode** for trying the UI with no key at all.
 
 ## Getting started — Standalone (recommended, no computer needed)
 
-1. Get an API key: sign in at [opencode.ai/console](https://opencode.ai/console), add
-   credits (or a Go subscription), then **Account → Personal API keys → Add API key**.
-   The key looks like `oc_sk_…`. (Any OpenAI-compatible key + base URL also works.)
-2. In OpenDroid: **Settings → Standalone** (the default mode) → paste the key, pick a model
-   (default `gpt-5-nano`), leave the base URL at `https://opencode.ai/inference`
-   (Go plans: `https://opencode.ai/inference/go`) → **Test key**, then **Save & use standalone**.
-3. Start chatting. Sessions are stored on-device; requests go phone → provider over HTTPS
-   with `Authorization: Bearer <key>` and an `x-opencode-session` header, using OpenCode's
-   ported system prompt. The model can talk and reason, but cannot touch files — that needs
-   Server mode below.
+1. Get an OpenCode Go subscription and API key: subscribe to Go, sign in at
+   [opencode.ai/console](https://opencode.ai/console), then **Account → Personal API
+   keys → Add API key**. The key looks like `oc_sk_…`.
+2. In OpenDroid: **Settings → Standalone** (the default mode) → paste the key. The app
+   immediately loads your Go models from the endpoint — pick the one you want from the
+   searchable list (if you don't pick, the default is `deepseek-v4.1-flash`) → **Save &
+   use standalone**. The endpoint, `https://opencode.ai/inference/go/openai/v1`, is fixed
+   and shown in Settings for reference only — there is no endpoint field to edit and no
+   model name to type by hand.
+3. Start chatting, and switch models any time from the chat model picker. Sessions are
+   stored on-device; requests go phone → the fixed Go endpoint over HTTPS with
+   `Authorization: Bearer <key>` and an `x-opencode-session` header, using OpenCode's
+   ported system prompt. The model can talk and reason, but cannot touch files — that
+   needs Server mode below.
 
 ## Connecting to an OpenCode server (advanced — full tool execution)
 

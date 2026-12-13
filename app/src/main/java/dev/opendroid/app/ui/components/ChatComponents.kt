@@ -8,8 +8,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -18,15 +20,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.opendroid.app.domain.Agent
@@ -52,6 +58,7 @@ import dev.opendroid.app.domain.ToolPart
 import dev.opendroid.app.domain.ToolStatus
 import dev.opendroid.app.ui.markdown.SimpleMarkdown
 import dev.opendroid.app.ui.theme.LocalOcPalette
+import dev.opendroid.app.ui.theme.MicroMonoStyle
 import dev.opendroid.app.ui.theme.MonoStyle
 import dev.opendroid.app.ui.theme.MutedItalicStyle
 
@@ -77,6 +84,12 @@ fun AgentDot(agentId: String?, modifier: Modifier = Modifier) {
     )
 }
 
+/** CLI micro-label: mono 11sp uppercase, muted. */
+@Composable
+private fun MicroLabel(text: String, color: Color, modifier: Modifier = Modifier) {
+    Text(text = text.uppercase(), style = MicroMonoStyle, color = color, modifier = modifier, maxLines = 1)
+}
+
 /** One timeline entry: user prompt block, or an assistant message whose parts
  *  render in order (desktop session-view timeline, adapted to mobile). */
 @Composable
@@ -88,24 +101,33 @@ fun MessageRow(
     val palette = LocalOcPalette.current
     when (message.kind) {
         MessageKind.User -> {
-            Column(
+            Row(
                 modifier = modifier
                     .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.large)
-                    .background(palette.layer2)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .height(IntrinsicSize.Max)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(palette.layer1)
+                    .border(1.dp, palette.border, MaterialTheme.shapes.small),
             ) {
-                Text(
-                    text = "You",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textFaint,
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(palette.accent),
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = palette.textBase,
-                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    MicroLabel("You", palette.textMuted)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.textBase,
+                    )
+                }
             }
         }
         MessageKind.System -> {
@@ -115,8 +137,9 @@ fun MessageRow(
                 color = palette.textMuted,
                 modifier = modifier
                     .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.medium)
+                    .clip(MaterialTheme.shapes.small)
                     .background(palette.layer1)
+                    .border(1.dp, palette.border, MaterialTheme.shapes.small)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
@@ -127,46 +150,55 @@ fun MessageRow(
             }
         }
         MessageKind.Assistant -> {
-            Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AgentDot(message.agentId)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = Agent.fromId(message.agentId).label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textMuted,
-                    )
-                    message.modelRef?.let { ref ->
-                        Text(
-                            text = " · ${ref.substringAfter('/')}",
-                            style = MonoStyle,
-                            color = palette.textFaint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+            ) {
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(palette.accentDim),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AgentDot(message.agentId)
+                        Spacer(Modifier.width(6.dp))
+                        MicroLabel(Agent.fromId(message.agentId).label, palette.textMuted)
+                        message.modelRef?.let { ref ->
+                            Text(
+                                text = " · ${ref.substringAfter('/')}",
+                                style = MicroMonoStyle,
+                                color = palette.textFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (message.isError) {
+                            Spacer(Modifier.width(8.dp))
+                            MicroLabel("Error", palette.danger)
+                        }
                     }
-                    if (message.isError) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Error",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.danger,
-                        )
+                    message.parts.forEach { part ->
+                        when (part) {
+                            is TextPart -> SimpleMarkdown(
+                                text = part.text,
+                                finished = !isLastAssistant || message.finished,
+                            )
+                            is ReasoningPart -> ReasoningDisclosure(part)
+                            is ToolPart -> ToolCard(part = part)
+                            else -> Unit // UnknownPart: hidden (server is authoritative on refetch)
+                        }
                     }
-                }
-                message.parts.forEach { part ->
-                    when (part) {
-                        is TextPart -> SimpleMarkdown(
-                            text = part.text,
-                            finished = !isLastAssistant || message.finished,
-                        )
-                        is ReasoningPart -> ReasoningDisclosure(part)
-                        is ToolPart -> ToolCard(part = part)
-                        else -> Unit // UnknownPart: hidden (server is authoritative on refetch)
+                    if (message.parts.isEmpty() && !message.finished) {
+                        Text("…", style = MaterialTheme.typography.bodyLarge, color = palette.textFaint)
                     }
-                }
-                if (message.parts.isEmpty() && !message.finished) {
-                    Text("…", style = MaterialTheme.typography.bodyLarge, color = palette.textFaint)
                 }
             }
         }
@@ -182,7 +214,7 @@ private fun ReasoningDisclosure(part: ReasoningPart) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .clip(MaterialTheme.shapes.small)
+                .clip(MaterialTheme.shapes.extraSmall)
                 .clickable { expanded = !expanded }
                 .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -193,11 +225,7 @@ private fun ReasoningDisclosure(part: ReasoningPart) {
                 tint = palette.textFaint,
                 modifier = Modifier.size(18.dp),
             )
-            Text(
-                text = if (running) "Thinking…" else "Thought",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.textFaint,
-            )
+            MicroLabel(if (running) "Thinking…" else "Thought", palette.textFaint)
             if (running) {
                 Spacer(Modifier.width(8.dp))
                 CircularProgressIndicator(
@@ -218,7 +246,7 @@ private fun ReasoningDisclosure(part: ReasoningPart) {
     }
 }
 
-/** Collapsible tool-call card: status + name header, input/output body. */
+/** Compact bordered tool-call row: status glyph + mono name, expandable body. */
 @Composable
 fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
     val palette = LocalOcPalette.current
@@ -228,38 +256,35 @@ fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
         ToolStatus.Error -> palette.danger
         else -> palette.warning
     }
+    val glyph = when (part.status) {
+        ToolStatus.Completed -> "✓"
+        ToolStatus.Error -> "✗"
+        else -> "●"
+    }
     val hasBody = part.inputPretty.isNotBlank() || part.inputText.isNotBlank() ||
         part.output.isNotBlank() || !part.error.isNullOrBlank()
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium) // radius-row (6dp) upstream
+            .clip(MaterialTheme.shapes.small)
             .background(palette.layer1)
-            .border(1.dp, if (part.status == ToolStatus.Error) palette.danger.copy(alpha = 0.5f) else palette.border, MaterialTheme.shapes.medium)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .border(
+                1.dp,
+                if (part.status == ToolStatus.Error) palette.danger.copy(alpha = 0.5f) else palette.border,
+                MaterialTheme.shapes.small,
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = hasBody) { expanded = !expanded },
+                .clickable(enabled = hasBody) { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Tool glyph: first letter in a mono chip — desktop uses per-tool icons;
-            // letters keep the terminal feel without an icon-font dependency.
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .background(palette.layer3),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = part.displayTitle.take(1).uppercase(),
-                    style = MonoStyle,
-                    color = statusColor,
-                )
+            Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.Center) {
+                Text(text = glyph, style = MonoStyle, color = statusColor, maxLines = 1)
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = part.displayTitle,
                 style = MonoStyle,
@@ -268,18 +293,11 @@ fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            when (part.status) {
-                ToolStatus.Completed -> Icon(
-                    Icons.Filled.Check, contentDescription = "Completed",
-                    tint = palette.success, modifier = Modifier.size(16.dp),
+            if (part.status == ToolStatus.Streaming || part.status == ToolStatus.Running) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp), color = palette.warning, strokeWidth = 2.dp,
                 )
-                ToolStatus.Error -> Icon(
-                    Icons.Filled.Close, contentDescription = "Failed",
-                    tint = palette.danger, modifier = Modifier.size(16.dp),
-                )
-                else -> CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp), color = palette.warning, strokeWidth = 2.dp,
-                )
+                Spacer(Modifier.width(4.dp))
             }
             if (hasBody) {
                 Icon(
@@ -291,19 +309,30 @@ fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
             }
         }
         AnimatedVisibility(visible = expanded && hasBody) {
-            Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val input = part.inputPretty.ifBlank { part.inputText }
-                if (input.isNotBlank()) {
-                    ToolSectionLabel("Input")
-                    MonoText(input)
-                }
-                if (part.output.isNotBlank()) {
-                    ToolSectionLabel("Output")
-                    MonoText(part.output)
-                }
-                part.error?.takeIf { it.isNotBlank() }?.let { error ->
-                    ToolSectionLabel("Error")
-                    Text(error, style = MonoStyle, color = palette.danger)
+            Column {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(palette.border),
+                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val input = part.inputPretty.ifBlank { part.inputText }
+                    if (input.isNotBlank()) {
+                        ToolSectionLabel("Input")
+                        MonoText(input)
+                    }
+                    if (part.output.isNotBlank()) {
+                        ToolSectionLabel("Output")
+                        MonoText(part.output)
+                    }
+                    part.error?.takeIf { it.isNotBlank() }?.let { error ->
+                        ToolSectionLabel("Error")
+                        Text(error, style = MonoStyle, color = palette.danger)
+                    }
                 }
             }
         }
@@ -312,11 +341,7 @@ fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
 
 @Composable
 private fun ToolSectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall,
-        color = LocalOcPalette.current.textFaint,
-    )
+    MicroLabel(text, LocalOcPalette.current.textFaint)
 }
 
 @Composable
@@ -342,6 +367,7 @@ private fun MonoText(text: String) {
 /**
  * Permission dock — upstream desktop shows these docked above the composer
  * (not as modals): "Allow once / Always / Reject". Reject is the danger action.
+ * Flat bordered strip: 1dp strong border, layer1, small clip, 1dp divider.
  */
 @Composable
 fun PermissionDock(
@@ -353,25 +379,16 @@ fun PermissionDock(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
+            .clip(MaterialTheme.shapes.small)
             .background(palette.layer1)
-            .border(1.dp, palette.warning.copy(alpha = 0.6f), MaterialTheme.shapes.large)
-            .padding(14.dp),
+            .border(1.dp, palette.borderStrong, MaterialTheme.shapes.small)
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(palette.warning),
-            )
+            Text(text = "●", style = MonoStyle, color = palette.warning, maxLines = 1)
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = "${permission.title} permission needed",
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.textBase,
-            )
+            MicroLabel("${permission.title} permission needed", palette.warning)
         }
         val detail = permission.subtitle.ifBlank { permission.message ?: "" }
         if (detail.isNotBlank()) {
@@ -383,27 +400,232 @@ fun PermissionDock(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(palette.border),
+        )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { onReply("once") },
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                 modifier = Modifier.weight(1f),
             ) { Text("Allow once") }
             Button(
                 onClick = { onReply("always") },
+                shape = MaterialTheme.shapes.small,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.layer3,
                     contentColor = palette.textBase,
                 ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                 modifier = Modifier.weight(1f),
             ) { Text("Always") }
             TextButton(
                 onClick = { onReply("reject") },
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.weight(1f),
             ) { Text("Reject", color = palette.danger) }
         }
+    }
+}
+
+/**
+ * Composer footer strip (additive, for ChatScreen adoption):
+ * mono 11sp `agent · model · status` left, hints right-aligned.
+ * [modelLabel] may be a full `provider/model` ref; the provider prefix is stripped.
+ */
+@Composable
+fun ComposerFooterStrip(
+    agentId: String?,
+    modelLabel: String?,
+    statusText: String? = null,
+    busy: Boolean = false,
+    hint: String? = null,
+    onAgentClick: (() -> Unit)? = null,
+    onModelClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOcPalette.current
+    val agentMod = if (onAgentClick != null) {
+        Modifier.clickable { onAgentClick() }
+    } else {
+        Modifier
+    }
+    val modelMod = if (onModelClick != null) {
+        Modifier.clickable { onModelClick() }
+    } else {
+        Modifier
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (agentId != null) {
+            AgentDot(agentId)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            text = Agent.fromId(agentId).label.uppercase(),
+            style = MicroMonoStyle,
+            color = palette.textMuted,
+            maxLines = 1,
+            modifier = agentMod,
+        )
+        Text(" · ", style = MicroMonoStyle, color = palette.textFaint, maxLines = 1)
+        Text(
+            text = modelLabel?.substringAfter('/')?.ifBlank { null } ?: "default model",
+            style = MicroMonoStyle,
+            color = palette.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modelMod.weight(1f, fill = false),
+        )
+        statusText?.takeIf { it.isNotBlank() }?.let { status ->
+            Text(
+                text = " · $status",
+                style = MicroMonoStyle,
+                color = if (busy) palette.warning else palette.textFaint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = hint ?: if (busy) "■ stop" else "↵ send · + attach",
+            style = MicroMonoStyle,
+            color = palette.textFaint,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Bordered prompt box (additive; the live composer currently lives in
+ * ChatScreen.kt). 1dp [borderStrong] edge, layer1 fill, small clip:
+ * input row, 1dp divider, then [ComposerFooterStrip]. For ChatScreen
+ * adoption map 1:1 onto its state — draft/onValueChange, send/interrupt,
+ * busy, "Message ${agent}…" placeholder, agentId/modelRef, attach toggle
+ * and clear, agent/model sheet openers.
+ */
+@Composable
+fun ComposerBox(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSend: () -> Unit,
+    placeholder: String,
+    agentId: String?,
+    modelLabel: String?,
+    busy: Boolean = false,
+    onInterrupt: (() -> Unit)? = null,
+    statusText: String? = null,
+    hint: String? = null,
+    onAttach: (() -> Unit)? = null,
+    attachmentName: String? = null,
+    onClearAttachment: (() -> Unit)? = null,
+    onAgentClick: (() -> Unit)? = null,
+    onModelClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOcPalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(palette.layer1)
+            .border(1.dp, palette.borderStrong, MaterialTheme.shapes.small),
+    ) {
+        attachmentName?.let { name ->
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(name, style = MonoStyle, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(
+                    onClick = { onClearAttachment?.invoke() },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Remove attachment", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(palette.border),
+            )
+        }
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            if (onAttach != null) {
+                IconButton(onClick = onAttach) {
+                    Icon(Icons.Filled.Add, contentDescription = "Attach file", tint = palette.textMuted)
+                }
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.textBase),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 24.dp, max = 120.dp),
+                decorationBox = { inner ->
+                    Box {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.textFaint,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            if (busy && onInterrupt != null) {
+                IconButton(onClick = onInterrupt) {
+                    Box(
+                        Modifier
+                            .size(14.dp)
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .background(palette.danger),
+                    )
+                }
+            } else {
+                IconButton(onClick = onSend, enabled = value.isNotBlank()) {
+                    Icon(
+                        Icons.Filled.Send,
+                        contentDescription = "Send",
+                        tint = if (value.isBlank()) palette.textFaint else palette.accent,
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(palette.border),
+        )
+        ComposerFooterStrip(
+            agentId = agentId,
+            modelLabel = modelLabel,
+            statusText = statusText,
+            busy = busy,
+            hint = hint,
+            onAgentClick = onAgentClick,
+            onModelClick = onModelClick,
+        )
     }
 }

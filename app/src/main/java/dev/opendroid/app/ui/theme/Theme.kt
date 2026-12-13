@@ -25,8 +25,8 @@ import androidx.compose.ui.unit.sp
  *  - `packages/ui/src/styles/theme.css` for the released Electron/Solid desktop.
  *
  * Numbers in comments are the upstream token names (grey/blue/... ramps).
- * Radius: upstream is tight — row 6dp, panel 10dp (theme.json `numbers`) — so
- * Material 3 is overridden to stay close; only sheets/dialogs go to 16dp.
+ * Radius: CLI-tight — row 4dp, panel 6dp, sheet 8dp (theme.json `numbers`
+ * xs2/sm4/md6/lg8/xl10, pulled one step tighter for the square-ish TUI feel).
  */
 object Oc {
     // Primitive ramps (theme.json "palette")
@@ -79,6 +79,10 @@ data class OcPalette(
     val textFaint: Color,
     val accent: Color,
     val border: Color,
+    /** Stronger 1dp panel edge (composer box, docked strips). Additive. */
+    val borderStrong: Color = Color(0x38FFFFFF),
+    /** Dimmed accent wash for assistant bars/tints. Additive. */
+    val accentDim: Color = Color(0x3D7698FD),
     val success: Color,
     val warning: Color,
     val danger: Color,
@@ -105,7 +109,9 @@ val DarkPalette = OcPalette(
     textMuted = Oc.Grey500,        // text-text-muted
     textFaint = Oc.Grey600,        // text-text-faint
     accent = Oc.Blue400,           // text-text-accent (dark)
-    border = Color(0x24FFFFFF),    // border-border-base: alpha-light-10 over bg-base
+    border = Color(0x2EFFFFFF),    // border-border-base: alpha-light-18 over bg-base (CLI-visible 1dp edge)
+    borderStrong = Color(0x47FFFFFF), // alpha-light-28: composer/dock edge
+    accentDim = Color(0x3D7698FD), // Blue500 at 24%: assistant bar / tint
     success = Oc.Green500,         // state-fg-success
     warning = Oc.Yellow500,        // state-fg-warning
     danger = Oc.Red500,            // state-fg-danger
@@ -132,7 +138,9 @@ val LightPalette = OcPalette(
     textMuted = Oc.Grey700,
     textFaint = Oc.Grey600,
     accent = Oc.Blue600,
-    border = Color(0x1A000000),    // border-border-base: alpha-dark-10
+    border = Color(0x24000000),    // border-border-base: alpha-dark-14
+    borderStrong = Color(0x40000000), // alpha-dark-25: composer/dock edge
+    accentDim = Color(0x1A3B5CF6), // Blue600 at 10%
     success = Oc.Green800,
     warning = Oc.Yellow800,
     danger = Oc.Red800,
@@ -151,13 +159,13 @@ val LightPalette = OcPalette(
 
 val LocalOcPalette = staticCompositionLocalOf { DarkPalette }
 
-/** Upstream radii: xs 2, sm 4, md 6, lg 8, xl 10 (theme.css + theme.json numbers). */
+/** CLI-tight radii: xs 2, sm 3, md 4, lg 6, xl 8 (one step under upstream). */
 private val OcShapes = Shapes(
     extraSmall = RoundedCornerShape(2.dp),
-    small = RoundedCornerShape(4.dp),
-    medium = RoundedCornerShape(6.dp),   // radius-row
-    large = RoundedCornerShape(10.dp),   // radius-panel
-    extraLarge = RoundedCornerShape(16.dp), // mobile sheets only (upstream has no sheets)
+    small = RoundedCornerShape(3.dp),
+    medium = RoundedCornerShape(4.dp),   // radius-row: tool cards, chips
+    large = RoundedCornerShape(6.dp),    // radius-panel: sheets, composer
+    extraLarge = RoundedCornerShape(8.dp), // sheets/dialogs, still square-ish
 )
 
 /**
@@ -183,6 +191,15 @@ val MonoStyle = TextStyle(
     fontWeight = FontWeight.Normal,
     fontSize = 13.sp,
     lineHeight = 19.sp,
+)
+
+/** CLI micro-label: 11sp mono for role/agent/tool/permission labels and composer footer. */
+val MicroMonoStyle = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Normal,
+    fontSize = 11.sp,
+    lineHeight = 14.sp,
+    letterSpacing = 0.3.sp,
 )
 
 val MutedItalicStyle = TextStyle(
@@ -221,7 +238,14 @@ fun OpenCodeTheme(
             onSurface = palette.textBase,
             surfaceVariant = palette.layer2,
             onSurfaceVariant = palette.textMuted,
-            outline = palette.border,
+            surfaceDim = palette.bgBase,
+            surfaceBright = palette.layer2,
+            surfaceContainerLowest = palette.bgDeep,
+            surfaceContainerLow = palette.bgBase,
+            surfaceContainer = palette.layer1,
+            surfaceContainerHigh = palette.layer2,
+            surfaceContainerHighest = palette.layer3,
+            outline = palette.borderStrong,
             outlineVariant = palette.border,
             error = palette.danger,
             onError = Color.White,
@@ -239,11 +263,18 @@ fun OpenCodeTheme(
             onTertiary = Oc.Grey1100,
             background = palette.bgBase,
             onBackground = palette.textBase,
-            surface = Color(0xFFFFFFFF),
+            surface = palette.layer1,
             onSurface = palette.textBase,
             surfaceVariant = palette.layer2,
             onSurfaceVariant = palette.textMuted,
-            outline = palette.border,
+            surfaceDim = palette.layer1,
+            surfaceBright = Color(0xFFFFFFFF),
+            surfaceContainerLowest = palette.bgBase,
+            surfaceContainerLow = palette.layer1,
+            surfaceContainer = palette.layer1,
+            surfaceContainerHigh = palette.layer2,
+            surfaceContainerHighest = palette.layer3,
+            outline = palette.borderStrong,
             outlineVariant = palette.border,
             error = palette.danger,
             onError = Color.White,

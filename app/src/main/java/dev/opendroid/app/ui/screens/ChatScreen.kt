@@ -24,9 +24,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,7 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.ChatMessage
+import dev.opendroid.app.domain.ConnectionState
 import dev.opendroid.app.domain.MessageKind
+import dev.opendroid.app.domain.ModelItem
 import dev.opendroid.app.domain.TextPart
 import dev.opendroid.app.ui.components.AgentDot
 import dev.opendroid.app.ui.components.DiffFileView
@@ -301,18 +305,40 @@ fun ChatScreen(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                // Agent + model chips (desktop composer footer, mobile edition)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     ChipButton(
                         label = Agent.fromId(state.agentId).label,
                         leadingDot = { AgentDot(state.agentId) },
                         onClick = { showAgents = true },
                     )
-                    ChipButton(
-                        label = state.modelRef?.substringAfter('/') ?: "Default model",
-                        mono = true,
-                        onClick = { showModels = true },
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable { showModels = true }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = models.firstOrNull { it.matchesRef(state.modelRef) }?.label
+                                ?: state.modelRef?.substringAfter('/')?.takeIf { it.isNotBlank() }
+                                ?: "Default model",
+                            style = MonoStyle,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(
+                            Icons.Filled.ArrowDropDown,
+                            contentDescription = "Choose model",
+                            tint = palette.textFaint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -332,6 +358,8 @@ fun ChatScreen(
         ModelSheet(
             models = models,
             currentRef = state.modelRef,
+            isConnecting = state.connection == ConnectionState.Connecting,
+            fetchModels = { viewModel.refreshModels() },
             onDismiss = { showModels = false },
             onSelect = {
                 viewModel.selectModel(it)
@@ -411,59 +439,204 @@ private fun AgentSheet(current: String, onDismiss: () -> Unit, onSelect: (String
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModelSheet(
-    models: List<dev.opendroid.app.domain.ModelItem>,
+    models: List<ModelItem>,
     currentRef: String?,
+    isConnecting: Boolean,
+    fetchModels: suspend () -> List<ModelItem>,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
 ) {
     val palette = LocalOcPalette.current
     var query by remember { mutableStateOf("") }
-    val filtered = remember(models, query) {
-        if (query.isBlank()) models
-        else models.filter {
-            it.label.contains(query, ignoreCase = true) || it.ref.contains(query, ignoreCase = true)
+    var fetchedModels by remember { mutableStateOf<List<ModelItem>?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+
+    val allModels = fetchedModels?.takeIf { it.isNotEmpty() } ?: models
+    val showLoading = loading || (allModels.isEmpty() && isConnecting)
+
+    LaunchedEffect(attempt) {
+        if (allModels.isNotEmpty()) return@LaunchedEffect
+        loading = true
+        loadError = null
+        try {
+            fetchedModels = fetchModels()
+        } catch (e: Exception) {
+            loadError = e.message?.takeIf { it.isNotBlank() } ?: "Unknown error"
         }
+        loading = false
     }
+
+    val filtered = remember(allModels, query) {
+        val q = query.trim()
+        val base = if (q.isBlank()) allModels else allModels.filter {
+            it.id.contains(q, ignoreCase = true) ||
+                it.name.contains(q, ignoreCase = true) ||
+                it.label.contains(q, ignoreCase = true) ||
+                it.ref.contains(q, ignoreCase = true) ||
+                it.providerID.contains(q, ignoreCase = true) ||
+                (it.family?.contains(q, ignoreCase = true) ?: false) ||
+                (it.description?.contains(q, ignoreCase = true) ?: false)
+        }
+        base.sortedWith(
+            compareBy(
+                { it.providerID.lowercase() },
+                { it.label.lowercase() },
+                { it.id.lowercase() },
+            )
+        )
+    }
+    val grouped = remember(filtered) { filtered.groupBy { it.providerID } }
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = palette.layer1) {
         Column(
             Modifier
                 .padding(horizontal = 20.dp, vertical = 8.dp)
-                .heightIn(max = 560.dp),
+                .heightIn(max = 560.dp)
+                .imePadding(),
         ) {
             Text("Model", style = MaterialTheme.typography.titleMedium, color = palette.textBase)
+            if (allModels.isNotEmpty()) {
+                Text(
+                    "${allModels.size} models · tap to switch",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textFaint,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             TextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text("Search models") },
+                leadingIcon = {
+                    Icon(Icons.Filled.Search, contentDescription = null, tint = palette.textFaint, modifier = Modifier.size(20.dp))
+                },
+                trailingIcon = {
+                    if (query.isNotBlank()) {
+                        IconButton(onClick = { query = "" }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
-            if (filtered.isEmpty()) {
-                Text(
-                    if (models.isEmpty()) "No models returned by the server yet (plugins may still be loading)."
-                    else "No matches.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textMuted,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            } else {
-                LazyColumn {
-                    items(filtered, key = { it.ref }) { model ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelect(model.ref) }
-                                .padding(horizontal = 8.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+            when {
+                showLoading && filtered.isEmpty() -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(vertical = 20.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = palette.textFaint,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Loading models…", style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
+                    }
+                }
+                allModels.isEmpty() -> {
+                    Column(Modifier.padding(vertical = 12.dp)) {
+                        Text(
+                            if (loadError != null) "Couldn't load models: $loadError"
+                            else "No models returned yet (plugins may still be loading).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (loadError != null) palette.danger else palette.textMuted,
+                        )
+                        TextButton(
+                            onClick = {
+                                fetchedModels = null
+                                loadError = null
+                                attempt++
+                            },
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(model.label, style = MaterialTheme.typography.titleSmall, color = palette.textBase)
-                                Text(model.ref, style = MonoStyle, color = palette.textFaint)
+                            Text("Retry", color = palette.accent)
+                        }
+                    }
+                }
+                filtered.isEmpty() -> {
+                    Text(
+                        "No models match \"${query.trim()}\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+                else -> {
+                    LazyColumn {
+                        grouped.forEach { (providerID, groupModels) ->
+                            if (grouped.size > 1) {
+                                item(key = "header:$providerID") {
+                                    Text(
+                                        providerID.ifBlank { "provider" },
+                                        style = MonoStyle,
+                                        color = palette.textFaint,
+                                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                                    )
+                                }
                             }
-                            if (model.ref == currentRef) {
-                                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = palette.accent)
+                            items(groupModels, key = { it.ref }) { model ->
+                                val isActive = model.matchesRef(currentRef)
+                                var rowModifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .clickable { onSelect(model.ref) }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                                if (isActive) rowModifier = rowModifier.background(palette.layer2)
+                                Row(
+                                    modifier = rowModifier,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            model.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (isActive) palette.accent else palette.textBase,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            model.ref,
+                                            style = MonoStyle,
+                                            color = palette.textFaint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    model.contextLimit?.takeIf { it > 0 }?.let { limit ->
+                                        ModelBadge(formatContextBadge(limit))
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    if (model.vision) {
+                                        ModelBadge("vision")
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    if (model.reasoning) {
+                                        ModelBadge("reasoning")
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    if (model.toolCalling) {
+                                        ModelBadge("tools")
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    if (model.contextLimit == null && !model.vision && !model.reasoning && !model.toolCalling) {
+                                        model.family?.takeIf { it.isNotBlank() }?.let { family ->
+                                            ModelBadge(family)
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                    }
+                                    if (isActive) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = "Selected",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -472,6 +645,37 @@ private fun ModelSheet(
             Spacer(Modifier.height(24.dp))
         }
     }
+}
+
+@Composable
+private fun ModelBadge(text: String) {
+    val palette = LocalOcPalette.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = palette.textMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(MaterialTheme.shapes.small)
+            .background(palette.layer3)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+private fun formatContextBadge(limit: Int): String = when {
+    limit >= 1_000_000 -> {
+        val millions = String.format(java.util.Locale.US, "%.1f", limit / 1_000_000.0).removeSuffix(".0")
+        "${millions}M ctx"
+    }
+    limit >= 1_000 -> "${limit / 1_000}K ctx"
+    else -> "$limit ctx"
+}
+
+private fun ModelItem.matchesRef(ref: String?): Boolean {
+    if (ref.isNullOrBlank()) return false
+    if (this.ref == ref || id == ref) return true
+    return ref.substringBefore('/') == providerID && ref.substringAfter('/') == id
 }
 
 /** Review-changes screen: per-file unified diffs for the newest turn. */

@@ -102,6 +102,29 @@ class ChatViewModel(
     private val _models = MutableStateFlow<List<ModelItem>>(emptyList())
     val models: StateFlow<List<ModelItem>> = _models.asStateFlow()
 
+    private val _modelsLoading = MutableStateFlow(false)
+    val modelsLoading: StateFlow<Boolean> = _modelsLoading.asStateFlow()
+
+    private val _modelsError = MutableStateFlow<String?>(null)
+    val modelsError: StateFlow<String?> = _modelsError.asStateFlow()
+
+    /** (Re)fetch the model list from the active backend (Go `/models` in
+     *  Standalone) and publish it to [models]. Returns the fetched list. */
+    suspend fun refreshModels(): List<ModelItem> {
+        _modelsLoading.value = true
+        _modelsError.value = null
+        return try {
+            val fetched = repo.listModels()
+            _models.value = fetched
+            fetched
+        } catch (e: Exception) {
+            _modelsError.value = e.message
+            throw e
+        } finally {
+            _modelsLoading.value = false
+        }
+    }
+
     private val _diff = MutableStateFlow<List<DiffFile>>(emptyList())
     val diff: StateFlow<List<DiffFile>> = _diff.asStateFlow()
 
@@ -181,7 +204,7 @@ class ChatViewModel(
                 perms.forEach { next = Reducer.addPermission(next, it) }
                 _state.value = next
             } catch (_: Exception) { /* permissions are best-effort on load */ }
-            try { _models.value = repo.listModels() } catch (_: Exception) { _models.value = emptyList() }
+            try { refreshModels() } catch (_: Exception) { _models.value = emptyList() }
             try { _diff.value = repo.fetchDiff(sessionID) } catch (_: Exception) { _diff.value = emptyList() }
         } catch (e: Exception) {
             _state.update {
@@ -260,7 +283,16 @@ class ChatViewModel(
 
     fun selectModel(modelRef: String) {
         _state.update { it.copy(modelRef = modelRef) }
-        viewModelScope.launch { runCatching { repo.switchModel(sessionID, modelRef) } }
+        viewModelScope.launch {
+            runCatching { repo.switchModel(sessionID, modelRef) }
+            // Standalone (Go): picking a model in chat also makes it the
+            // default for new sessions, like opencode-cli.
+            val settings = container.settings.settings.value
+            if (settings.mode == dev.opendroid.app.domain.AppMode.Standalone) {
+                val bareId = modelRef.substringAfterLast('/')
+                runCatching { container.settings.setStandalone(settings.llmApiKey, bareId) }
+            }
+        }
     }
 
     fun refreshDiff() {
@@ -291,6 +323,9 @@ class SettingsViewModel(
         val error: String? = null,
         val update: Updater.ReleaseInfo? = null,
         val downloadedApk: File? = null,
+        val models: List<ModelItem> = emptyList(),
+        val modelsLoading: Boolean = false,
+        val modelsError: String? = null,
     )
 
     private val _state = MutableStateFlow(UiState())
@@ -312,16 +347,24 @@ class SettingsViewModel(
         viewModelScope.launch { container.settings.setMode(mode) }
     }
 
-    fun saveStandalone(baseUrl: String, apiKey: String, model: String) {
+    fun saveStandalone(apiKey: String, model: String) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true, error = null, message = null) }
             try {
-                container.settings.setStandalone(baseUrl, apiKey, model)
-                _state.update {
-                    it.copy(
+                container.settings.setStandalone(apiKey, model)
+                val effectiveModel = model.trim().ifBlank { container.settings.settings.value.llmModel }
+                _state.update { state ->
+                    val count = state.models.size
+                    state.copy(
                         busy = false,
-                        message = if (apiKey.isBlank()) "Saved. Add a key to activate Standalone (showing Demo until then)."
-                        else "Standalone active — no computer needed.",
+                        message = buildString {
+                            append(
+                                if (apiKey.isBlank()) "Saved. Add a key to activate Standalone (showing Demo until then)."
+                                else "Saved — Standalone active",
+                            )
+                            append(" · model: $effectiveModel")
+                            if (count > 0) append(" · $count models available")
+                        },
                     )
                 }
             } catch (e: Exception) {
@@ -330,28 +373,62 @@ class SettingsViewModel(
         }
     }
 
-    /** Test the typed standalone values without saving (GET {base}/models). */
-    fun testStandalone(baseUrl: String, apiKey: String, model: String) {
+    /** Test the typed key/model without saving (GET Go /models); populates picker models on success. */
+    fun testStandalone(apiKey: String, model: String) {
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, error = null, message = null) }
+            _state.update {
+                it.copy(busy = true, modelsLoading = true, error = null, modelsError = null, message = null)
+            }
             try {
-                val probe = dev.opendroid.app.data.direct.DirectLlmRepository(
-                    context = container.applicationContext,
-                    settings = {
-                        AppSettings(
-                            mode = dev.opendroid.app.domain.AppMode.Standalone,
-                            llmBaseUrl = baseUrl.trim(),
-                            llmApiKey = apiKey.trim(),
-                            llmModel = model.trim(),
-                        )
-                    },
-                )
-                val summary = probe.testConnection()
-                _state.update { it.copy(busy = false, message = summary) }
+                val fetched = fetchGoModels(apiKey.trim(), model)
+                val effectiveModel = model.trim().ifBlank { container.settings.settings.value.llmModel }
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        modelsLoading = false,
+                        models = fetched,
+                        modelsError = null,
+                        message = "Connected · ${fetched.size} models available · using $effectiveModel",
+                    )
+                }
             } catch (e: Exception) {
-                _state.update { it.copy(busy = false, error = e.message) }
+                _state.update {
+                    it.copy(busy = false, modelsLoading = false, error = e.message, modelsError = e.message)
+                }
             }
         }
+    }
+
+    fun loadGoModels(apiKey: String? = null) {
+        val key = (apiKey ?: container.settings.settings.value.llmApiKey).trim()
+        if (key.isBlank()) {
+            _state.update {
+                it.copy(modelsLoading = false, modelsError = "Paste your OpenCode Go API key first")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(modelsLoading = true, modelsError = null) }
+            try {
+                val fetched = fetchGoModels(key, container.settings.settings.value.llmModel)
+                _state.update { it.copy(modelsLoading = false, models = fetched, modelsError = null) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(modelsLoading = false, modelsError = e.message ?: "Failed to load Go models")
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchGoModels(apiKey: String, model: String): List<ModelItem> {
+        val stored = container.settings.settings.value
+        val effectiveModel = model.trim().ifBlank { stored.llmModel }
+        val probe = dev.opendroid.app.data.direct.DirectLlmRepository(
+            context = container.applicationContext,
+            settings = { stored.copy(llmApiKey = apiKey.trim(), llmModel = effectiveModel) },
+        )
+        probe.testConnection()
+        return probe.listModels()
     }
 
     fun setTheme(mode: AppThemeMode) {

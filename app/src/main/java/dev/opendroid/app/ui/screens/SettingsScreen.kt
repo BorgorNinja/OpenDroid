@@ -12,17 +12,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -37,8 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opendroid.app.BuildConfig
@@ -46,6 +57,7 @@ import dev.opendroid.app.data.Updater
 import dev.opendroid.app.data.settings.AppSettings
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.AppMode
+import dev.opendroid.app.domain.ModelItem
 import dev.opendroid.app.domain.Prompts
 import dev.opendroid.app.ui.theme.AppThemeMode
 import dev.opendroid.app.ui.theme.LocalOcPalette
@@ -68,8 +80,8 @@ fun SettingsScreen(
     var password by remember(settings.password) { mutableStateOf(settings.password) }
     var pairing by remember { mutableStateOf("") }
     var llmKey by remember(settings.llmApiKey) { mutableStateOf(settings.llmApiKey) }
-    var llmBase by remember(settings.llmBaseUrl) { mutableStateOf(settings.llmBaseUrl) }
-    var llmModel by remember(settings.llmModel) { mutableStateOf(settings.llmModel) }
+    var selectedModel by remember(settings.llmModel) { mutableStateOf(settings.llmModel) }
+    var showModelSheet by remember { mutableStateOf(false) }
 
     BackHandler(onBack = onBack)
     Scaffold(
@@ -114,10 +126,17 @@ fun SettingsScreen(
 
             when (settings.mode) {
                 AppMode.Standalone -> {
+                    val selectedGoModel = ui.models.firstOrNull {
+                        it.id == selectedModel || it.ref == selectedModel
+                    }
+                    val selectedDisplay = selectedGoModel?.label
+                        ?: selectedModel.ifBlank { settings.llmModel }.ifBlank { "No model selected" }
+                    val selectedSubId = selectedGoModel?.id?.takeIf { it != selectedDisplay }
                     Text(
-                        "Runs entirely on your phone — no computer, no pairing. Paste an OpenCode Console API key " +
-                            "(opencode.ai/console → Account → Personal API keys, looks like `oc_sk_…`) " +
-                            "or any OpenAI-compatible API key, pick a model, done.",
+                        "Runs entirely on your phone — no computer, no pairing. Paste your OpenCode Go API key " +
+                            "(opencode.ai/console → Go → Personal API keys, looks like `oc_sk_…`), " +
+                            "pick a model from your Go plan, done. Standalone is OpenCode-Go-only with fixed " +
+                            "endpoints — there is no endpoint to configure.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textMuted,
                     )
@@ -130,33 +149,109 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = llmModel,
-                        onValueChange = { llmModel = it },
-                        label = { Text("Model") },
-                        placeholder = { Text("gpt-5-nano") },
-                        singleLine = true,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.large)
+                            .background(palette.layer1)
+                            .border(1.dp, palette.border, MaterialTheme.shapes.large)
+                            .clickable {
+                                if (ui.models.isEmpty() && !ui.modelsLoading && ui.modelsError == null && llmKey.isNotBlank()) {
+                                    viewModel.loadGoModels(apiKey = llmKey)
+                                }
+                                showModelSheet = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "MODEL",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textFaint,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                selectedDisplay,
+                                style = MonoStyle,
+                                color = palette.textBase,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (selectedSubId != null) {
+                                Text(
+                                    selectedSubId,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.textFaint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Change",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.accent,
+                        )
+                    }
+                    when {
+                        ui.modelsLoading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = palette.accent,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Loading models…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textMuted,
+                            )
+                        }
+                        ui.modelsError != null -> {
+                            Text(
+                                ui.modelsError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.danger,
+                            )
+                            Button(
+                                onClick = { viewModel.loadGoModels(apiKey = llmKey) },
+                                enabled = !ui.busy && llmKey.isNotBlank(),
+                            ) { Text("Retry") }
+                        }
+                        ui.models.isNotEmpty() -> Text(
+                            "${ui.models.size} models available on your Go plan",
+                            style = MonoStyle,
+                            color = palette.textFaint,
+                        )
+                        else -> Text(
+                            "Paste your key and tap Load models",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textFaint,
+                        )
+                    }
+                    Button(
+                        onClick = { viewModel.loadGoModels(apiKey = llmKey) },
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = llmBase,
-                        onValueChange = { llmBase = it },
-                        label = { Text("Endpoint base URL") },
-                        placeholder = { Text("https://opencode.ai/inference") },
-                        supportingText = {
-                            Text("OpenCode Console pay-as-you-go. Go plans: https://opencode.ai/inference/go — or any OpenAI-compatible base, e.g. https://api.openai.com/v1")
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                        enabled = !ui.busy && !ui.modelsLoading && llmKey.isNotBlank(),
+                    ) { Text("Load models") }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
-                            onClick = { viewModel.saveStandalone(llmBase, llmKey, llmModel) },
+                            onClick = {
+                                val model = selectedModel.ifBlank { settings.llmModel }
+                                viewModel.saveStandalone(apiKey = llmKey, model = model)
+                                viewModel.loadGoModels(apiKey = llmKey)
+                            },
                             modifier = Modifier.weight(1f),
                             enabled = !ui.busy,
                         ) { Text("Save & use standalone") }
                         Button(
-                            onClick = { viewModel.testStandalone(llmBase, llmKey, llmModel) },
+                            onClick = {
+                                val model = selectedModel.ifBlank { settings.llmModel }
+                                viewModel.testStandalone(apiKey = llmKey, model = model)
+                                viewModel.loadGoModels(apiKey = llmKey)
+                            },
                             modifier = Modifier.weight(1f),
                             enabled = !ui.busy,
                         ) { Text("Test key") }
@@ -166,6 +261,20 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textFaint,
                     )
+                    if (showModelSheet) {
+                        GoModelSheet(
+                            models = ui.models,
+                            loading = ui.modelsLoading,
+                            error = ui.modelsError,
+                            selectedModel = selectedModel,
+                            onDismiss = { showModelSheet = false },
+                            onSelect = { model ->
+                                selectedModel = model.id
+                                showModelSheet = false
+                            },
+                            onRetry = { viewModel.loadGoModels(apiKey = llmKey) },
+                        )
+                    }
                 }
                 AppMode.Server -> {
                     Text(
@@ -381,6 +490,138 @@ private fun SettingSwitchRow(title: String, subtitle: String, checked: Boolean, 
         }
         Spacer(Modifier.width(10.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GoModelSheet(
+    models: List<ModelItem>,
+    loading: Boolean,
+    error: String?,
+    selectedModel: String,
+    onDismiss: () -> Unit,
+    onSelect: (ModelItem) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val palette = LocalOcPalette.current
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(models, query) {
+        if (query.isBlank()) models
+        else models.filter { model ->
+            model.label.contains(query, ignoreCase = true) ||
+                model.id.contains(query, ignoreCase = true) ||
+                model.ref.contains(query, ignoreCase = true) ||
+                model.providerID.contains(query, ignoreCase = true) ||
+                model.family?.contains(query, ignoreCase = true) == true
+        }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = palette.layer1) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
+            Text("Select model", style = MaterialTheme.typography.titleMedium, color = palette.textBase)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (models.isEmpty()) "Models available on your Go plan"
+                else "${models.size} models available on your Go plan",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textFaint,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search models") },
+                leadingIcon = {
+                    Icon(Icons.Filled.Search, contentDescription = "Search", tint = palette.textMuted)
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            when {
+                loading -> Row(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Loading models…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                }
+                error != null && models.isEmpty() -> Column {
+                    Text(
+                        error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                    Button(onClick = onRetry) { Text("Retry") }
+                    Spacer(Modifier.height(12.dp))
+                }
+                filtered.isEmpty() -> Text(
+                    if (models.isEmpty()) "Paste your key and tap Load models"
+                    else "No matches for “$query”.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textMuted,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+                else -> LazyColumn {
+                    items(filtered, key = { it.ref }) { model ->
+                        val isSelected = model.id == selectedModel || model.ref == selectedModel
+                        val meta = listOf(model.id, model.family, model.providerID.takeIf { it.isNotBlank() })
+                            .filterNotNull()
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .joinToString(" · ")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(if (isSelected) palette.layer2 else Color.Transparent)
+                                .clickable { onSelect(model) }
+                                .padding(horizontal = 8.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    model.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = palette.textBase,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (meta.isNotBlank()) {
+                                    Text(
+                                        meta,
+                                        style = MonoStyle,
+                                        color = palette.textFaint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (isSelected) {
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = palette.accent)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }
 

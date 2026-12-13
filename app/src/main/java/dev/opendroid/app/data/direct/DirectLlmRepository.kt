@@ -46,7 +46,12 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * URL derivation for OpenAI-compatible endpoints (pure, unit-tested):
- *  - OpenCode Console bases (`https://opencode.ai/inference[/go]`)
+ *  - Fixed OpenCode-Go base (`https://opencode.ai/inference/go/openai/v1`,
+ *    i.e. any base ending in `/openai/v1`) appends `/chat/completions`
+ *    and `/models` directly. This check must come before the legacy
+ *    `/inference` rule, otherwise the Go base would get a duplicated
+ *    `/openai/v1` (chat) or `/v1` (models) segment.
+ *  - Legacy OpenCode Console bases (`https://opencode.ai/inference[/go]`)
  *    append `/openai/v1/chat/completions` and `/v1/models`.
  *  - Generic bases (`https://api.openai.com/v1`, `https://openrouter.ai/api/v1`)
  *    append `/chat/completions` and `/models`.
@@ -58,6 +63,7 @@ object DirectUrls {
         val b = base.trim().trimEnd('/')
         return when {
             b.endsWith("/chat/completions") -> b
+            b.endsWith("/openai/v1") -> "$b/chat/completions"
             b.contains("/inference") -> "$b/openai/v1/chat/completions"
             else -> "$b/chat/completions"
         }
@@ -67,6 +73,7 @@ object DirectUrls {
         val b = base.trim().trimEnd('/')
         return when {
             b.endsWith("/models") -> b
+            b.endsWith("/openai/v1") -> "$b/models"
             b.contains("/inference") -> "$b/v1/models"
             else -> "$b/models"
         }
@@ -74,14 +81,16 @@ object DirectUrls {
 }
 
 /**
- * Standalone backend: the phone talks directly to an LLM API with the user's
+ * Standalone backend: the phone talks directly to OpenCode-Go with the user's
  * own key — no computer, no OpenCode server, no pairing.
  *
- * Defaults target the OpenCode Console gateway
- * (`https://opencode.ai/inference`, key `oc_sk_...` from
- * opencode.ai/console → Account → Personal API keys; Go plans use
- * `https://opencode.ai/inference/go`), but any OpenAI-compatible
- * `/chat/completions` endpoint works (OpenAI, OpenRouter, …).
+ * OpenCode-Go ONLY, fixed endpoint: `https://opencode.ai/inference/go/openai/v1`
+ * (key `oc_sk_...` from opencode.ai → Go subscription). The settings layer
+ * always supplies that base (see `GO_LLM_BASE_URL` in SettingsRepository);
+ * this client derives `GET <base>/models` and
+ * `POST <base>/chat/completions` (OpenAI-compatible SSE) from it via
+ * [DirectUrls]. [listModels] parses the rich Go `/models` payload, falling
+ * back to the bundled [GoModelCatalog] when the request fails.
  *
  * Streaming events are emitted in the same `session.*` shapes the shared
  * reducer/UI already render for server mode, and sessions persist on-device
@@ -149,23 +158,27 @@ class DirectLlmRepository(
     override suspend fun listModels(): List<ModelItem> {
         val s = settings()
         if (s.llmApiKey.isBlank()) {
-            return listOf(ModelItem(s.llmModel, "standalone", s.llmModel))
+            return fallbackModels(s.llmModel)
         }
         return try {
             val root = getJson(DirectUrls.modelsUrl(s.llmBaseUrl), s.llmApiKey)
-            val items = (root["data"] as? JsonArray).orEmpty().mapNotNull { el ->
-                val id = ((el as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: return@mapNotNull null
-                ModelItem(id = id, providerID = "standalone", name = id)
-            }
-            if (items.isEmpty()) listOf(ModelItem(s.llmModel, "standalone", s.llmModel)) else items
+            val items = parseGoModels(root)
+            if (items.isEmpty()) fallbackModels(s.llmModel) else items
         } catch (_: Exception) {
-            listOf(ModelItem(s.llmModel, "standalone", s.llmModel))
+            fallbackModels(s.llmModel)
         }
+    }
+
+    private fun fallbackModels(configuredModel: String): List<ModelItem> {
+        val catalog = runCatching { GoModelCatalog.models }.getOrDefault(emptyList())
+        if (catalog.isNotEmpty()) return catalog.sortedBy { it.name }
+        return listOf(ModelItem(configuredModel, "standalone", configuredModel))
     }
 
     override suspend fun defaultModel(): ModelItem? {
         val s = settings()
-        return ModelItem(s.llmModel, "standalone", s.llmModel)
+        return runCatching { GoModelCatalog.byId(s.llmModel) }.getOrNull()
+            ?: ModelItem(s.llmModel, "standalone", s.llmModel)
     }
 
     override suspend fun switchAgent(sessionID: String, agentId: String) {
@@ -244,7 +257,7 @@ class DirectLlmRepository(
             ServerEvent(type, sessionID, data(block))
 
         if (s.llmApiKey.isBlank()) {
-            persistAssistant(sessionID, assistantID, agentId, modelId, linkedReasoning = "", text = "", errorText = "No API key configured. Open Settings → Standalone and paste your OpenCode Console API key (oc_sk_…) or any OpenAI-compatible key.")
+            persistAssistant(sessionID, assistantID, agentId, modelId, linkedReasoning = "", text = "", errorText = "No API key configured. Open Settings → Standalone and paste your OpenCode Go API key (oc_sk_…).")
             emit(event("session.idle"))
             return
         }
@@ -490,6 +503,61 @@ class DirectLlmRepository(
     }
 
     companion object {
+        fun parseGoModels(root: JsonObject): List<ModelItem> {
+            val data = root["data"] as? JsonArray ?: return emptyList()
+            fun str(o: JsonObject, key: String): String? =
+                ((o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content)?.takeIf { it.isNotBlank() }
+            fun obj(o: JsonObject, key: String): JsonObject? = o[key] as? JsonObject
+            fun boolValue(o: JsonObject?, key: String): Boolean =
+                (o?.get(key) as? JsonPrimitive)?.content.equals("true", ignoreCase = true)
+            fun supported(capabilities: JsonObject?, key: String): Boolean {
+                val node = capabilities?.get(key) ?: return false
+                return when (node) {
+                    is JsonObject -> (node["supported"] as? JsonPrimitive)?.content.equals("true", ignoreCase = true)
+                    is JsonPrimitive -> node.content.equals("true", ignoreCase = true)
+                    else -> false
+                }
+            }
+            fun intValue(o: JsonObject?, key: String): Int? {
+                val content = (o?.get(key) as? JsonPrimitive)?.content ?: return null
+                return content.toIntOrNull() ?: content.toDoubleOrNull()?.toInt()
+            }
+            return data.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val id = str(o, "id") ?: return@mapNotNull null
+                val limit = obj(o, "limit")
+                val capabilities = obj(o, "capabilities")
+                val modalities = obj(o, "modalities")
+                val inputModalities = modalities?.get("input") as? JsonArray
+                val modalityList = o["modalities"] as? JsonArray
+                val vision =
+                    inputModalities?.any { m -> (m as? JsonPrimitive)?.content.equals("image", ignoreCase = true) } == true ||
+                        modalityList?.any { m -> (m as? JsonPrimitive)?.content.equals("image", ignoreCase = true) } == true ||
+                        (modalities?.get("input") as? JsonPrimitive)?.content.equals("image", ignoreCase = true)
+                ModelItem(
+                    id = id,
+                    providerID = "standalone",
+                    name = str(o, "name") ?: id,
+                    family = str(o, "family"),
+                    description = str(o, "description"),
+                    contextLimit = intValue(limit, "context")
+                        ?: intValue(o, "context")
+                        ?: intValue(o, "contextLimit")
+                        ?: intValue(o, "context_length"),
+                    outputLimit = intValue(limit, "output")
+                        ?: intValue(o, "outputLimit")
+                        ?: intValue(o, "max_output_tokens"),
+                    vision = vision,
+                    reasoning = supported(capabilities, "reasoning") ||
+                        boolValue(o, "reasoning") ||
+                        boolValue(o, "supportsReasoning"),
+                    toolCalling = supported(capabilities, "tools") ||
+                        boolValue(capabilities, "tool_call") ||
+                        boolValue(o, "supportsTools"),
+                )
+            }.sortedBy { it.name }
+        }
+
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
