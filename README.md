@@ -126,6 +126,11 @@ Versioning for release builds (CI does this automatically from the git tag):
 
 ## Updating
 
+Every successful push to `main` also publishes a rolling **Nightly** prerelease
+(tag `nightly`, asset `OpenDroid-nightly.apk`, debug-signed) under Releases, replaced
+with the fresh build each run. Nightly is a prerelease, so the in-app updater (which
+reads the GitHub "latest release") ignores it and keeps offering tagged releases.
+
 Releases are cut by pushing a version tag (`v0.2.1`); GitHub Actions builds the release
 APK, attaches `OpenDroid-v0.2.1.apk` to the GitHub Release, and the app's built-in updater
 (**Settings → Check for updates**) finds it via the GitHub API, downloads it, and hands it

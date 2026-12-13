@@ -6,7 +6,7 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -33,3 +33,29 @@ jobs:
           name: opendroid-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # Rolling Nightly release: every successful push to main replaces the
+      # `nightly` prerelease (and its tag) with the fresh APK, so Releases
+      # always has the latest build. Prereleases are skipped by the GitHub
+      # "latest release" API, so the in-app updater keeps seeing tagged
+      # stable releases (vX.Y.Z from release.yml) as the update channel.
+      - name: Publish rolling Nightly release
+        if: github.event_name == 'push' && github.ref_name == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/OpenDroid-nightly.apk
+          gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create nightly dist/OpenDroid-nightly.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Nightly (main)" \
+            --prerelease \
+            --notes "Rolling build of \`main\` — replaced on every successful push.
+
+          Commit: $GITHUB_SHA
+          Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          Debug-signed build for testing. For the stable, updater-visible
+          channel see the tagged releases (vX.Y.Z)."
