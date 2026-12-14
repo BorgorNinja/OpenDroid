@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        CrashReporter.install(applicationContext)
+        runCatching { CrashReporter.install(applicationContext) }
         val container = (application as OpenCodeApp).container
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -72,7 +72,9 @@ private fun AppRoot(container: AppContainer) {
     val hapticFeedback = LocalHapticFeedback.current
     val palette = LocalOcPalette.current
     val context = LocalContext.current
-    var pendingCrash by remember { mutableStateOf(CrashReporter.pendingReports(context).firstOrNull()) }
+    var pendingCrash by remember {
+        mutableStateOf(runCatching { CrashReporter.pendingReports(context).firstOrNull() }.getOrNull())
+    }
     val pendingCrashTitle = remember(pendingCrash) {
         pendingCrash?.let { CrashReporter.titleForReportFile(it) }
     }

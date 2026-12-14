@@ -301,15 +301,15 @@ private fun ReportThisErrorButton(errorText: String) {
     val context = LocalContext.current
     TextButton(
         onClick = {
-            val device = CrashReporter.deviceInfo(context)
-            val body = CrashReporter.formatReport(
-                device,
-                "Error in chat",
-                errorText,
-                DiagLog.recent(),
-            )
-            val title = "Error report — ${device.model}"
             runCatching {
+                val device = CrashReporter.deviceInfo(context)
+                val body = CrashReporter.formatReport(
+                    device,
+                    "Error in chat",
+                    errorText,
+                    DiagLog.recent(),
+                )
+                val title = "Error report — ${device.model}"
                 context.startActivity(
                     Intent(
                         Intent.ACTION_VIEW,

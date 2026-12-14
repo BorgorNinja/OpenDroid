@@ -9,6 +9,7 @@ import java.io.StringWriter
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 data class DeviceInfo(
@@ -184,28 +185,36 @@ object CrashReporter {
         return "https://github.com/$REPO/issues/new?title=$encTitle&body=$encBody"
     }
 
+    private val installed = AtomicBoolean(false)
+
     fun install(context: Context) {
-        val ctx = runCatching { context.applicationContext ?: context }.getOrDefault(context)
-        DiagLog.init(ctx)
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching { writeCrashReport(ctx, thread, error) }
-            if (previous != null) {
-                previous.uncaughtException(thread, error)
-            } else {
-                Process.killProcess(Process.myPid())
-                exitProcess(1)
+        // Idempotent and fully guarded: reporting must never be able to
+        // crash the app at startup, and re-installing must not chain our
+        // own handler to itself.
+        if (!installed.compareAndSet(false, true)) return
+        runCatching {
+            val ctx = runCatching { context.applicationContext ?: context }.getOrDefault(context)
+            runCatching { DiagLog.init(ctx) }
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                runCatching { writeCrashReport(ctx, thread, error) }
+                if (previous != null) {
+                    runCatching { previous.uncaughtException(thread, error) }
+                } else {
+                    Process.killProcess(Process.myPid())
+                    exitProcess(1)
+                }
             }
         }
     }
 
-    fun pendingReports(context: Context): List<File> {
+    fun pendingReports(context: Context): List<File> = runCatching {
         val dir = File(context.filesDir, CRASH_DIR_NAME)
-        return dir.listFiles()
+        dir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".txt") }
             ?.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
             ?: emptyList()
-    }
+    }.getOrDefault(emptyList())
 
     fun clearReport(file: File) {
         try {

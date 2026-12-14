@@ -632,15 +632,15 @@ fun SettingsScreen(
             )
             Button(
                 onClick = {
-                    val device = CrashReporter.deviceInfo(context)
-                    val body = CrashReporter.formatReport(
-                        device,
-                        "Problem report",
-                        "Describe the problem here...",
-                        DiagLog.recent(),
-                    )
-                    val title = "Problem report — ${device.model}"
                     runCatching {
+                        val device = CrashReporter.deviceInfo(context)
+                        val body = CrashReporter.formatReport(
+                            device,
+                            "Problem report",
+                            "Describe the problem here...",
+                            DiagLog.recent(),
+                        )
+                        val title = "Problem report — ${device.model}"
                         context.startActivity(
                             Intent(
                                 Intent.ACTION_VIEW,
