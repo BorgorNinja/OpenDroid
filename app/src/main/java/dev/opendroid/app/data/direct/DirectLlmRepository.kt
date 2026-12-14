@@ -111,8 +111,8 @@ object DirectUrls {
  * (see [LocalStore]). The system prompt is the ported upstream assembly
  * ([Prompts]); when `settings.toolsEnabled`, OpenAI `tools` are advertised
  * and streamed `tool_calls` are executed on-device via [DefaultToolExecutor]
- * (write tools gated by [approvalGate] unless auto-approved), looping for
- * up to [ToolContracts.MAX_TOOL_ROUNDS] rounds.
+ * (write tools gated by [approvalGate] unless auto-approved), looping
+ * until the model stops emitting tool calls.
  */
 class DirectLlmRepository(
     private val context: Context,
@@ -464,24 +464,6 @@ class DirectLlmRepository(
 
             if (roundCalls.isEmpty()) break
             if (executor == null) break
-            if (round >= ToolContracts.MAX_TOOL_ROUNDS) {
-                for ((_, acc) in roundCalls) {
-                    val errText = "max tool rounds exceeded"
-                    val argString = acc.args.toString()
-                    emit(event("session.tool.failed") {
-                        put("assistantMessageID", assistantID); put("id", acc.id)
-                        put("error", buildJsonObject { put("message", errText); put("name", "MaxToolRoundsExceeded") })
-                        put("content", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", errText) })))
-                    })
-                    toolParts += ToolPart(
-                        id = acc.id, name = acc.name.ifBlank { "tool" }, status = ToolStatus.Error,
-                        inputText = argString,
-                        inputPretty = parseArgsObject(argString)?.let { WireParser.prettyJson(it) } ?: "",
-                        error = errText,
-                    )
-                }
-                break
-            }
             if (toolsDisabledByFallback) break
             val exec = executor
 

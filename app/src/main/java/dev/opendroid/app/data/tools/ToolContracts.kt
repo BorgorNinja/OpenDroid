@@ -36,8 +36,6 @@ interface UserQuestionGate {
 }
 
 object ToolContracts {
-    const val MAX_TOOL_ROUNDS = 6
-
     private const val WORKSPACE = "/sdcard/Android/data/<pkg>/files/workspace"
     private val PATH_NOTE =
         "Paths are relative to the workspace ($WORKSPACE), the app-private sandbox; " +
