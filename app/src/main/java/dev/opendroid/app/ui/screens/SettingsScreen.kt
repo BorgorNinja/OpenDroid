@@ -63,6 +63,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opendroid.app.BuildConfig
 import dev.opendroid.app.data.Updater
+import dev.opendroid.app.data.reporting.CrashReporter
+import dev.opendroid.app.data.reporting.DiagLog
 import dev.opendroid.app.data.settings.AppSettings
 import dev.opendroid.app.data.tools.DebianEnv
 import dev.opendroid.app.data.tools.Workspace
@@ -625,6 +627,33 @@ fun SettingsScreen(
                     "Security: your API key / server password is stored in app preferences (plaintext) in v1. " +
                     "Standalone calls go straight to the provider over HTTPS; for Server mode use LAN/Tailscale/HTTPS " +
                     "and never expose `opencode serve` directly to the internet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textMuted,
+            )
+            Button(
+                onClick = {
+                    val device = CrashReporter.deviceInfo(context)
+                    val body = CrashReporter.formatReport(
+                        device,
+                        "Problem report",
+                        "Describe the problem here...",
+                        DiagLog.recent(),
+                    )
+                    val title = "Problem report — ${device.model}"
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(CrashReporter.buildGitHubIssueUrl(title, body)),
+                            ),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Report a problem") }
+            Text(
+                "Opens a pre-filled GitHub issue with device details and recent on-device " +
+                    "diagnostics (no API keys). Nothing is sent until you submit it on GitHub.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textMuted,
             )

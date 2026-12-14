@@ -5,6 +5,7 @@ import dev.opendroid.app.data.AgentRepository
 import dev.opendroid.app.data.attachments.AttachmentStore
 import dev.opendroid.app.data.local.LocalStore
 import dev.opendroid.app.data.local.LocalStoreCodec
+import dev.opendroid.app.data.reporting.DiagLog
 import dev.opendroid.app.data.settings.AppSettings
 import dev.opendroid.app.data.tools.DefaultToolExecutor
 import dev.opendroid.app.data.tools.ToolApprovalGate
@@ -48,6 +49,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -318,6 +320,7 @@ class DirectLlmRepository(
         var livePartCount = 0
         var failure: Exception? = null
         var round = 0
+        var roundAttempt = 0
         var toolsDisabledByFallback = false
 
         while (true) {
@@ -325,6 +328,11 @@ class DirectLlmRepository(
             val payload = buildRequestPayload(modelId, payloadMessages, roundToolsAdvertised, agentId)
             val roundCalls = sortedMapOf<Int, AccCall>()
             val roundTextStart = content.length
+            val roundReasoningStart = reasoning.length
+            val roundReasoningOrdinalStart = reasoningOrdinal
+            val roundTextOrdinalStart = textOrdinal
+            val roundLivePartCountStart = livePartCount
+            var roundReceivedAnyDelta = false
             var callRef: Call? = null
             try {
                 val request = Request.Builder()
@@ -340,6 +348,7 @@ class DirectLlmRepository(
                 withContext(Dispatchers.IO) {
                     call.execute().use { response ->
                         if (!response.isSuccessful) {
+                            DiagLog.record("http", "round=$round HTTP ${response.code} model=$modelId")
                             val body = response.body?.string().orEmpty()
                             throw IOException("HTTP ${response.code}: ${body.take(300)}")
                         }
@@ -357,6 +366,9 @@ class DirectLlmRepository(
                             val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.content
                                 ?: (delta["reasoning"] as? JsonPrimitive)?.content
                             val textDelta = (delta["content"] as? JsonPrimitive)?.content
+                            if (!reasoningDelta.isNullOrEmpty() || !textDelta.isNullOrEmpty()) {
+                                roundReceivedAnyDelta = true
+                            }
                             if (!reasoningDelta.isNullOrEmpty()) {
                                 if (reasoningOrdinal < 0) {
                                     reasoningOrdinal = livePartCount++
@@ -385,6 +397,9 @@ class DirectLlmRepository(
                                 is JsonArray -> el.mapNotNull { it as? JsonObject }
                                 is JsonObject -> listOf(el)
                                 else -> emptyList()
+                            }
+                            if (toolCallChunks.isNotEmpty()) {
+                                roundReceivedAnyDelta = true
                             }
                             for (chunk in toolCallChunks) {
                                 val chunkId = (chunk["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
@@ -449,10 +464,27 @@ class DirectLlmRepository(
                 if (isHttp400 && roundToolsAdvertised && !toolsDisabledByFallback) {
                     toolsDisabledByFallback = true
                     failure = null
+                    roundAttempt = 0
+                    continue
+                }
+                val isHttpError = failure.message?.startsWith("HTTP ") == true
+                if (failure is IOException && !isHttpError && failure.message != "Canceled" &&
+                    !roundReceivedAnyDelta && roundAttempt < 1
+                ) {
+                    val reason = failure.message ?: failure.javaClass.simpleName
+                    reasoning.setLength(roundReasoningStart)
+                    content.setLength(roundTextStart)
+                    reasoningOrdinal = roundReasoningOrdinalStart
+                    textOrdinal = roundTextOrdinalStart
+                    livePartCount = roundLivePartCountStart
+                    roundAttempt++
+                    failure = null
+                    DiagLog.record("network", "round=$round attempt=$roundAttempt retry after: $reason model=$modelId")
                     continue
                 }
                 break
             }
+            roundAttempt = 0
 
             for ((_, acc) in roundCalls) {
                 emit(event("session.tool.input.ended") {
@@ -567,7 +599,18 @@ class DirectLlmRepository(
         val failed = failure
         if (failed != null) {
             val reason = failed.message ?: failed.javaClass.simpleName
-            persistAssistant(sessionID, assistantID, agentId, modelId, reasoning.toString(), content.toString(), errorText = "Request failed: $reason", toolParts = toolParts)
+            val connectionReset = !reason.startsWith("HTTP ") && listOf(
+                "Software caused connection abort",
+                "Connection reset",
+                "Broken pipe",
+            ).any { reason.contains(it, ignoreCase = true) }
+            val errorText = if (connectionReset) {
+                DiagLog.record("network", "round=$round failed after: $reason model=$modelId")
+                "Connection to OpenCode Go was reset mid-response (the server or network closed the stream). Your message was saved — send again to retry. If this keeps happening, open Report a problem in Settings."
+            } else {
+                "Request failed: $reason"
+            }
+            persistAssistant(sessionID, assistantID, agentId, modelId, reasoning.toString(), content.toString(), errorText = errorText, toolParts = toolParts)
             emit(event("session.execution.failed"))
             emit(event("session.idle"))
             return
@@ -922,6 +965,7 @@ class DirectLlmRepository(
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(5, 0, TimeUnit.SECONDS))
             .build()
 
         @Suppress("unused")

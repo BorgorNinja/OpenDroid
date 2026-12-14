@@ -1,5 +1,7 @@
 package dev.opendroid.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -12,7 +14,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,14 +25,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.opendroid.app.data.reporting.CrashReporter
 import dev.opendroid.app.ui.screens.ChatScreen
 import dev.opendroid.app.ui.screens.DiffScreen
 import dev.opendroid.app.ui.screens.PromptViewerScreen
 import dev.opendroid.app.ui.screens.SessionsScreen
 import dev.opendroid.app.ui.screens.SettingsScreen
+import dev.opendroid.app.ui.theme.LocalOcPalette
 import dev.opendroid.app.ui.theme.OpenCodeTheme
 import dev.opendroid.app.viewmodel.ChatViewModel
 import dev.opendroid.app.viewmodel.SessionListViewModel
@@ -37,6 +45,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        CrashReporter.install(applicationContext)
         val container = (application as OpenCodeApp).container
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -61,6 +70,12 @@ private fun AppRoot(container: AppContainer) {
     fun back() { if (stack.size > 1) stack = stack.dropLast(1) }
     BackHandler(enabled = stack.size > 1) { back() }
     val hapticFeedback = LocalHapticFeedback.current
+    val palette = LocalOcPalette.current
+    val context = LocalContext.current
+    var pendingCrash by remember { mutableStateOf(CrashReporter.pendingReports(context).firstOrNull()) }
+    val pendingCrashTitle = remember(pendingCrash) {
+        pendingCrash?.let { CrashReporter.titleForReportFile(it) }
+    }
 
     val route = stack.last()
     AnimatedContent(
@@ -120,5 +135,43 @@ private fun AppRoot(container: AppContainer) {
                 DiffScreen(viewModel = vm, onBack = { back() })
             }
         }
+    }
+
+    pendingCrash?.let { file ->
+        AlertDialog(
+            onDismissRequest = { pendingCrash = null },
+            title = { Text("OpenDroid crashed last launch", color = palette.textBase) },
+            text = {
+                Text(
+                    text = pendingCrashTitle.orEmpty() +
+                        "\n\nSend the crash report to GitHub Issues? It includes device model, " +
+                        "Android/app versions and the stack trace — no API keys.",
+                    color = palette.textMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(
+                                        CrashReporter.buildGitHubIssueUrl(
+                                            pendingCrashTitle.orEmpty(),
+                                            file.readText(),
+                                        ),
+                                    ),
+                                ),
+                            )
+                        }.onSuccess { CrashReporter.clearReport(file) }
+                        pendingCrash = null
+                    },
+                ) { Text("Send report") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCrash = null }) { Text("Not now") }
+            },
+        )
     }
 }

@@ -84,6 +84,8 @@ and ships a scripted **Demo mode** for trying the UI with no key at all.
    tools; when asked, it can also manage a Debian 12 environment via the
    `debian_*` tools (see Features), with the toybox shell remaining the default
    for quick commands. Server mode below gives full tool execution on that machine.
+   If a connection drops before any response arrives, the app automatically retries once;
+   if a stream is reset mid-response, your message is saved and you can send again to retry.
 
 ## Connecting to an OpenCode server (advanced — full tool execution)
 
@@ -160,6 +162,25 @@ secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (see
 `.github/workflows/release.yml`). Without them CI falls back to debug signing, which is
 installable for testing but cannot be updated in place by a differently-signed build.
 
+## Reporting problems
+
+Crashes are captured **on-device automatically** — the stack trace plus device/app info
+(Android version, app version, ABI, locale, …) needed to reproduce the problem. API keys
+and request/response bodies are not logged. On the next launch the app offers one-tap
+sending via a pre-filled [GitHub issue](https://github.com/BorgorNinja/OpenDroid/issues/new):
+the report only opens as a pre-filled form in your browser and **nothing is sent until you
+submit it on GitHub** — the app contains no GitHub token and submits nothing on your behalf.
+
+You can also report a problem manually at any time: **Settings → Report a problem**, or the
+**Report this error** button on an error message. Manual reports and per-error reports
+include the recent on-device diagnostics log, which helps maintainers see what the app was
+doing when the problem occurred.
+
+> Privacy note: stack traces and file paths in a report may contain local paths from your
+> device (for example `/sdcard/Android/data/…` or workspace paths). The pre-filled issue
+> text is editable — review it and remove anything you would rather not share before
+> submitting.
+
 ## Architecture
 
 Single-activity Compose app, no DI framework (manual `AppContainer`), packages under
@@ -177,6 +198,7 @@ data/local      on-device JSON session store for standalone mode
 data/remote     OpenCode server client (REST + manual SSE), pairing redemption
 data/demo       scripted DemoAgentRepository (same contract, real event shapes)
 data/settings   DataStore-backed AppSettings (server, token, demo flag, theme)
+data/reporting  on-device crash capture + pre-filled GitHub-issue reports
 data/Updater    GitHub-Releases check/download/install
 ```
 

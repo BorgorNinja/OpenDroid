@@ -1,7 +1,9 @@
 package dev.opendroid.app.ui.components
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -70,10 +73,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.opendroid.app.data.reporting.CrashReporter
+import dev.opendroid.app.data.reporting.DiagLog
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.AttachmentKind
 import dev.opendroid.app.domain.AttachmentPart
@@ -187,17 +193,22 @@ fun MessageRow(
             }
         }
         MessageKind.System -> {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.textMuted,
-                modifier = modifier
-                    .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.small)
-                    .background(palette.layer1)
-                    .border(1.dp, palette.border, MaterialTheme.shapes.small)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+            Column(modifier = modifier) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textMuted,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .background(palette.layer1)
+                        .border(1.dp, palette.border, MaterialTheme.shapes.small)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+                if (message.isError) {
+                    ReportThisErrorButton(message.text.ifBlank { "Unknown error" })
+                }
+            }
         }
         MessageKind.Shell -> {
             // Single shell tool part, rendered like any tool call.
@@ -263,9 +274,57 @@ fun MessageRow(
                     if (message.parts.isEmpty() && !message.finished) {
                         Text("…", style = MaterialTheme.typography.bodyLarge, color = palette.textFaint)
                     }
+                    if (message.isError) {
+                        val errorText = listOfNotNull(
+                            message.parts.filterIsInstance<ToolPart>()
+                                .mapNotNull { it.error?.takeIf { error -> error.isNotBlank() } }
+                                .joinToString("\n")
+                                .takeIf { it.isNotBlank() },
+                            message.parts.filterIsInstance<TextPart>()
+                                .map { it.text }
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n")
+                                .takeIf { it.isNotBlank() },
+                            message.text.takeIf { it.isNotBlank() },
+                        ).joinToString("\n\n").ifBlank { "Unknown error" }
+                        ReportThisErrorButton(errorText)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReportThisErrorButton(errorText: String) {
+    val palette = LocalOcPalette.current
+    val context = LocalContext.current
+    TextButton(
+        onClick = {
+            val device = CrashReporter.deviceInfo(context)
+            val body = CrashReporter.formatReport(
+                device,
+                "Error in chat",
+                errorText,
+                DiagLog.recent(),
+            )
+            val title = "Error report — ${device.model}"
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse(CrashReporter.buildGitHubIssueUrl(title, body)),
+                    ),
+                )
+            }
+        },
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+    ) {
+        Text(
+            "Report this error",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.danger,
+        )
     }
 }
 
