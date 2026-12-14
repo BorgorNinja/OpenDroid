@@ -1,6 +1,7 @@
 package dev.opendroid.app.viewmodel
 
 import android.app.Application
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -8,9 +9,11 @@ import androidx.lifecycle.viewModelScope
 import dev.opendroid.app.AppContainer
 import dev.opendroid.app.data.AgentRepository
 import dev.opendroid.app.data.Updater
+import dev.opendroid.app.data.notify.AgentNotifier
 import dev.opendroid.app.data.remote.RemoteAgentRepository
 import dev.opendroid.app.data.settings.AppSettings
 import dev.opendroid.app.data.tools.ToolApprovalGate
+import dev.opendroid.app.data.tools.UserQuestionGate
 import dev.opendroid.app.domain.AttachmentPart
 import dev.opendroid.app.domain.ChatMessage
 import dev.opendroid.app.domain.ChatUiState
@@ -25,6 +28,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -75,6 +80,47 @@ class ToolApprovalBus : ToolApprovalGate {
 
     private companion object {
         const val APPROVAL_TIMEOUT_MS = 5 * 60 * 1000L
+    }
+}
+
+data class PendingQuestion(val question: String, val options: List<String>)
+
+class QuestionBus : UserQuestionGate {
+    val pending = MutableStateFlow<PendingQuestion?>(null)
+
+    private val lock = Any()
+    private var deferred: CompletableDeferred<String?>? = null
+
+    override suspend fun ask(question: String, options: List<String>): String? {
+        val current = CompletableDeferred<String?>()
+        synchronized(lock) {
+            deferred?.takeIf { !it.isCompleted }?.complete(null)
+            deferred = current
+            pending.value = PendingQuestion(question, options.toList())
+        }
+        try {
+            return withTimeoutOrNull(QUESTION_TIMEOUT_MS) { current.await() }
+        } finally {
+            synchronized(lock) {
+                if (deferred === current) {
+                    deferred = null
+                    pending.value = null
+                }
+            }
+        }
+    }
+
+    fun resolve(answer: String?) {
+        synchronized(lock) {
+            val waiter = deferred
+            deferred = null
+            pending.value = null
+            waiter?.complete(answer)
+        }
+    }
+
+    private companion object {
+        const val QUESTION_TIMEOUT_MS = 10 * 60 * 1000L
     }
 }
 
@@ -184,6 +230,11 @@ class ChatViewModel(
 
     val pendingApproval: StateFlow<PendingToolApproval?> = container.toolApprovalBus.pending
 
+    val pendingQuestion: StateFlow<PendingQuestion?> = container.questionBus.pending
+
+    @Volatile
+    private var wasBusy = false
+
     fun addPendingAttachments(attachments: List<AttachmentPart>) {
         if (attachments.isEmpty()) return
         _pendingAttachments.update { it + attachments }
@@ -217,6 +268,23 @@ class ChatViewModel(
         container.toolApprovalBus.resolve(allowed)
     }
 
+    fun answerQuestion(text: String) {
+        val t = text.trim()
+        if (t.isNotEmpty()) container.questionBus.resolve(t)
+    }
+
+    private fun onBusyTransition(previous: Boolean, current: Boolean) {
+        if (previous && !current && wasBusy) {
+            wasBusy = false
+            val success = _state.value.error == null
+            AgentNotifier.notifyTaskDone(
+                container.appContext,
+                if (success) "Task finished" else "Task failed",
+                success,
+            )
+        }
+    }
+
     private fun drainPendingAttachments(): List<AttachmentPart> {
         var drained: List<AttachmentPart> = emptyList()
         _pendingAttachments.update { current ->
@@ -231,6 +299,20 @@ class ChatViewModel(
     private var lastRefetchTick = 0
 
     init {
+        viewModelScope.launch {
+            var previous = false
+            snapshotFlow { _state.value.busy }.distinctUntilChanged().collect { current ->
+                onBusyTransition(previous, current)
+                previous = current
+            }
+        }
+        viewModelScope.launch {
+            var previous = false
+            _state.map { it.busy }.distinctUntilChanged().collect { current ->
+                onBusyTransition(previous, current)
+                previous = current
+            }
+        }
         viewModelScope.launch {
             container.settings.settings.collect { settings ->
                 val newRepo = container.repositoryFor(settings)
@@ -337,6 +419,7 @@ class ChatViewModel(
             kind = MessageKind.User, text = trimmed,
             timeCreated = System.currentTimeMillis(), finished = true,
         )
+        wasBusy = true
         _state.update {
             it.copy(
                 messages = if (optimistic != null) it.messages + optimistic else it.messages,
@@ -547,6 +630,14 @@ class SettingsViewModel(
 
     fun setToolsAutoApprove(autoApprove: Boolean) {
         viewModelScope.launch { container.settings.setToolsAutoApprove(autoApprove) }
+    }
+
+    fun setStartOnBoot(v: Boolean) {
+        viewModelScope.launch { container.settings.setStartOnBoot(v) }
+    }
+
+    fun setSharedFolderUri(v: String) {
+        viewModelScope.launch { container.settings.setSharedFolderUri(v) }
     }
 
     /** Test with the values currently typed in the form (no save needed). */

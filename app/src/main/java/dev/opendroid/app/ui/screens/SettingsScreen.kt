@@ -1,7 +1,14 @@
 package dev.opendroid.app.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -51,10 +59,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opendroid.app.BuildConfig
 import dev.opendroid.app.data.Updater
 import dev.opendroid.app.data.settings.AppSettings
+import dev.opendroid.app.data.tools.DebianEnv
 import dev.opendroid.app.data.tools.Workspace
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.AppMode
@@ -83,6 +93,22 @@ fun SettingsScreen(
     var llmKey by remember(settings.llmApiKey) { mutableStateOf(settings.llmApiKey) }
     var selectedModel by remember(settings.llmModel) { mutableStateOf(settings.llmModel) }
     var showModelSheet by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    val sharedFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            viewModel.setSharedFolderUri(uri.toString())
+        }
+    }
 
     BackHandler(onBack = onBack)
     Scaffold(
@@ -275,6 +301,87 @@ fun SettingsScreen(
                         checked = settings.toolsAutoApprove,
                         onCheckedChange = { viewModel.setToolsAutoApprove(it) },
                     )
+                    SettingSwitchRow(
+                        title = "Start on boot",
+                        subtitle = "Launches a small background service after reboot so the agent is ready and can post task notifications. Android may still delay autostart for freshly installed apps.",
+                        checked = settings.startOnBoot,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                viewModel.setStartOnBoot(true)
+                            } else {
+                                viewModel.setStartOnBoot(false)
+                            }
+                        },
+                    )
+                    val sharedFolderLabel = settings.sharedFolderUri.takeIf { it.isNotBlank() }?.let { stored ->
+                        runCatching {
+                            val treeUri = Uri.parse(stored)
+                            Uri.decode(
+                                DocumentsContract.getTreeDocumentId(treeUri).substringAfterLast(':')
+                            )
+                        }.getOrElse { stored }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.large)
+                            .background(palette.layer1)
+                            .border(1.dp, palette.border, MaterialTheme.shapes.large)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Shared folder", style = MaterialTheme.typography.titleSmall, color = palette.textBase)
+                            Text(
+                                "Let the agent read/write a folder you pick (e.g. /sdcard/Download/OpenDroid). Grant is persistent (SAF); the agent reaches it as shared/<path>.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textMuted,
+                            )
+                            if (sharedFolderLabel == null) {
+                                Text(
+                                    "No folder chosen",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textMuted,
+                                )
+                            } else {
+                                Text(
+                                    sharedFolderLabel,
+                                    style = MonoStyle,
+                                    color = palette.textMuted,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Button(onClick = { sharedFolderLauncher.launch(null) }) {
+                                    Text("Choose folder")
+                                }
+                                if (settings.sharedFolderUri.isNotBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.contentResolver.releasePersistableUriPermission(
+                                                    Uri.parse(settings.sharedFolderUri),
+                                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                                                )
+                                            }
+                                            viewModel.setSharedFolderUri("")
+                                        }
+                                    ) { Text("Remove") }
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -293,6 +400,32 @@ fun SettingsScreen(
                             )
                             Text(
                                 "Files the model can read/write live here — browse via USB/file manager (Android/data/dev.opendroid.../files/workspace)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textMuted,
+                            )
+                        }
+                    }
+                    val debianStatus = remember(settings.toolsEnabled, settings.mode) {
+                        DebianEnv.statusText(context)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.large)
+                            .background(palette.layer1)
+                            .border(1.dp, palette.border, MaterialTheme.shapes.large)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Agent Linux environment", style = MaterialTheme.typography.titleSmall, color = palette.textBase)
+                            Text(
+                                debianStatus,
+                                style = MonoStyle,
+                                color = palette.textMuted,
+                            )
+                            Text(
+                                "A full Debian 12 with apt, provisioned and managed by the agent itself (debian_install / debian_exec tools) — nothing to configure here. The quick toybox shell (execute_command) works without it.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textMuted,
                             )

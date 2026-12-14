@@ -42,6 +42,8 @@ data class AppSettings(
     val toolsEnabled: Boolean = true,
     /** When true, tool writes/edits/commands run without asking first. */
     val toolsAutoApprove: Boolean = false,
+    val startOnBoot: Boolean = false,
+    val sharedFolderUri: String = "",
 ) {
     val hasServer: Boolean get() = serverUrl.isNotBlank()
     val hasLlmKey: Boolean get() = llmApiKey.isNotBlank()
@@ -88,6 +90,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
                 .getOrElse { AppThemeMode.System },
             toolsEnabled = prefs[KEY_TOOLS_ENABLED] ?: true,
             toolsAutoApprove = prefs[KEY_TOOLS_AUTO_APPROVE] ?: false,
+            startOnBoot = prefs[KEY_START_ON_BOOT] ?: false,
+            sharedFolderUri = prefs[KEY_SHARED_FOLDER_URI].orEmpty(),
         )
     }.stateIn(scope, SharingStarted.Eagerly, AppSettings(mode = AppMode.Demo))
 
@@ -107,6 +111,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
             prefs[KEY_THEME] = next.themeMode.name
             prefs[KEY_TOOLS_ENABLED] = next.toolsEnabled
             prefs[KEY_TOOLS_AUTO_APPROVE] = next.toolsAutoApprove
+            prefs[KEY_START_ON_BOOT] = next.startOnBoot
+            prefs[KEY_SHARED_FOLDER_URI] = next.sharedFolderUri
         }
     }
 
@@ -131,6 +137,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
     suspend fun setThemeMode(mode: AppThemeMode) = save { it.copy(themeMode = mode) }
     suspend fun setToolsEnabled(enabled: Boolean) = save { it.copy(toolsEnabled = enabled) }
     suspend fun setToolsAutoApprove(autoApprove: Boolean) = save { it.copy(toolsAutoApprove = autoApprove) }
+    suspend fun setStartOnBoot(enabled: Boolean) = save { it.copy(startOnBoot = enabled) }
+    suspend fun setSharedFolderUri(uri: String) = save { it.copy(sharedFolderUri = uri) }
 
     private companion object {
         val KEY_MODE = stringPreferencesKey("mode")
@@ -145,5 +153,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         val KEY_THEME = stringPreferencesKey("theme_mode")
         val KEY_TOOLS_ENABLED = booleanPreferencesKey("tools_enabled")
         val KEY_TOOLS_AUTO_APPROVE = booleanPreferencesKey("tools_auto_approve")
+        val KEY_START_ON_BOOT = booleanPreferencesKey("start_on_boot")
+        val KEY_SHARED_FOLDER_URI = stringPreferencesKey("shared_folder_uri")
     }
 }

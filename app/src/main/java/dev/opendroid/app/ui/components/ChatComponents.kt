@@ -3,6 +3,16 @@ package dev.opendroid.app.ui.components
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,9 +39,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
@@ -53,12 +63,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.AttachmentKind
 import dev.opendroid.app.domain.AttachmentPart
@@ -76,6 +90,11 @@ import dev.opendroid.app.ui.theme.MonoStyle
 import dev.opendroid.app.ui.theme.MutedItalicStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** Agent identity colour (theme.json `agent-*-solid`). */
 @Composable
@@ -249,25 +268,49 @@ fun MessageRow(
     }
 }
 
+/** Chevron that rotates 180° when expanded (shared by tool/reasoning disclosures). */
+@Composable
+private fun RotatingChevron(
+    expanded: Boolean,
+    tint: Color,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "chevron-rotation",
+    )
+    Icon(
+        imageVector = Icons.Filled.KeyboardArrowDown,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier.size(18.dp).rotate(rotation),
+    )
+}
+
 /** Collapsible "Thought" disclosure (desktop session-view reasoning lane). */
 @Composable
 private fun ReasoningDisclosure(part: ReasoningPart) {
     val palette = LocalOcPalette.current
+    val haptic = LocalHapticFeedback.current
     var expanded by rememberSaveable(part.id) { mutableStateOf(false) }
     val running = !part.completed
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .clip(MaterialTheme.shapes.extraSmall)
-                .clickable { expanded = !expanded }
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                }
                 .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
-                contentDescription = if (expanded) "Collapse thought" else "Expand thought",
+            RotatingChevron(
+                expanded = expanded,
                 tint = palette.textFaint,
-                modifier = Modifier.size(18.dp),
+                contentDescription = if (expanded) "Collapse thought" else "Expand thought",
             )
             MicroLabel(if (running) "Thinking…" else "Thought", palette.textFaint)
             if (running) {
@@ -279,7 +322,11 @@ private fun ReasoningDisclosure(part: ReasoningPart) {
                 )
             }
         }
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             Text(
                 text = part.text,
                 style = MutedItalicStyle,
@@ -290,23 +337,117 @@ private fun ReasoningDisclosure(part: ReasoningPart) {
     }
 }
 
-/** Compact bordered tool-call row: status glyph + mono name, expandable body. */
+private fun JsonObject?.stringArg(vararg keys: String): String? {
+    if (this == null) return null
+    for (key in keys) {
+        val value = (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        if (value != null) return value
+    }
+    return null
+}
+
+private fun questionArg(obj: JsonObject?, topLevel: JsonArray?): String? {
+    obj.stringArg("question", "text", "prompt")?.let { return it }
+    val questions = (obj?.get("questions") as? JsonArray) ?: topLevel
+    val first = questions?.firstOrNull()
+    (first as? JsonObject)?.stringArg("question", "text", "header", "prompt")?.let { return it }
+    (first as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    return obj.stringArg("header")
+}
+
+/**
+ * One-line, Claude/ChatGPT-style summary for a tool call. Pure (no Android APIs):
+ * parses [ToolPart.inputPretty] as JSON with kotlinx.serialization. A non-blank
+ * but unparseable input falls back to [ToolPart.name]; a parsed-but-incomplete
+ * input (or a blank one) degrades to a noun phrase such as "Read file".
+ * Unknown tools fall back to [ToolPart.displayTitle].
+ */
+fun toolSummaryLine(part: ToolPart): String {
+    val obj: JsonObject
+    var topLevelArray: JsonArray? = null
+    if (part.inputPretty.isBlank()) {
+        obj = JsonObject(emptyMap())
+    } else {
+        val element = runCatching { Json.parseToJsonElement(part.inputPretty.trim()) }.getOrNull()
+            ?: return part.name
+        topLevelArray = element as? JsonArray
+        obj = element as? JsonObject ?: JsonObject(emptyMap())
+    }
+    val path = obj.stringArg("path", "filePath", "file_path", "filepath", "file")
+    val command = obj.stringArg("command", "cmd")
+    return when (part.name) {
+        "read_file" -> path?.let { "Read $it" } ?: "Read file"
+        "write_file" -> path?.let { "Wrote $it" } ?: "Wrote file"
+        "edit_file" -> path?.let { "Edited $it" } ?: "Edited file"
+        "execute_command" -> {
+            val firstLine = command?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            firstLine?.let { "Ran ${it.take(64)}" } ?: "Ran command"
+        }
+        "web_search" -> obj.stringArg("query", "q")?.let { "Searched web: $it" } ?: "Searched web"
+        "web_fetch" -> obj.stringArg("url", "href", "link")?.let { "Fetched ${it.take(64)}" } ?: "Fetched URL"
+        "list_files" -> "Listed ${path ?: "workspace"}"
+        "search_files" -> obj.stringArg("pattern", "regex", "query")
+            ?.let { "Searched /$it/" } ?: "Searched files"
+        "glob_files" -> obj.stringArg("pattern", "glob")?.let { "Glob $it" } ?: "Glob files"
+        "device_info" -> "Device info"
+        "debian_install" -> "Installing Debian environment"
+        "debian_exec" -> command?.let { "Debian: ${it.take(56)}" } ?: "Debian: command"
+        "debian_status" -> "Debian status"
+        "debian_remove" -> "Removed Debian environment"
+        "ask_user_question" -> questionArg(obj, topLevelArray)
+            ?.let { "Asked: ${it.take(56)}" } ?: "Asked question"
+        else -> part.displayTitle
+    }
+}
+
+/**
+ * Preview of tool output: first [maxLines] non-blank, trimmed lines joined by
+ * "\n"; when more non-blank lines remain, appends "\n… (+N more lines)".
+ * Pure (no Android APIs).
+ */
+fun toolOutputPreview(text: String, maxLines: Int = 6): String {
+    if (text.isBlank()) return ""
+    val limit = maxLines.coerceAtLeast(0)
+    val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.size <= limit) return lines.joinToString("\n")
+    val shown = lines.take(limit)
+    val suffix = "… (+${lines.size - limit} more lines)"
+    return if (shown.isEmpty()) suffix else shown.joinToString("\n") + "\n" + suffix
+}
+
+@Composable
+private fun PulsingRunningDot(color: Color) {
+    val transition = rememberInfiniteTransition(label = "tool-running")
+    val alpha by transition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "tool-running-alpha",
+    )
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(color.copy(alpha = alpha)),
+    )
+}
+
+/**
+ * Compact bordered tool-call card, collapsed to a one-line summary by default
+ * (desktop/Claude-style): status glyph + [toolSummaryLine] + rotating chevron.
+ * Tap expands (animated) to the input/output/error details.
+ */
 @Composable
 fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
     val palette = LocalOcPalette.current
+    val haptic = LocalHapticFeedback.current
     var expanded by rememberSaveable(part.id) { mutableStateOf(part.status == ToolStatus.Error) }
-    val statusColor = when (part.status) {
-        ToolStatus.Completed -> palette.success
-        ToolStatus.Error -> palette.danger
-        else -> palette.warning
-    }
-    val glyph = when (part.status) {
-        ToolStatus.Completed -> "✓"
-        ToolStatus.Error -> "✗"
-        else -> "●"
-    }
     val hasBody = part.inputPretty.isNotBlank() || part.inputText.isNotBlank() ||
         part.output.isNotBlank() || !part.error.isNullOrBlank()
+    val isError = part.status == ToolStatus.Error
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -314,45 +455,65 @@ fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
             .background(palette.layer1)
             .border(
                 1.dp,
-                if (part.status == ToolStatus.Error) palette.danger.copy(alpha = 0.5f) else palette.border,
+                if (isError) palette.danger.copy(alpha = 0.5f) else palette.border,
                 MaterialTheme.shapes.small,
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = hasBody) { expanded = !expanded }
+                .clickable(enabled = hasBody) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                }
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.Center) {
-                Text(text = glyph, style = MonoStyle, color = statusColor, maxLines = 1)
+                when (part.status) {
+                    ToolStatus.Running -> PulsingRunningDot(palette.accent)
+                    ToolStatus.Streaming -> Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(palette.textFaint),
+                    )
+                    ToolStatus.Completed -> Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = "Completed",
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    ToolStatus.Error -> Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Error",
+                        tint = palette.danger,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(4.dp))
             Text(
-                text = part.displayTitle,
+                text = toolSummaryLine(part),
                 style = MonoStyle,
                 color = palette.textBase,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (part.status == ToolStatus.Streaming || part.status == ToolStatus.Running) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp), color = palette.warning, strokeWidth = 2.dp,
-                )
-                Spacer(Modifier.width(4.dp))
-            }
             if (hasBody) {
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
-                    contentDescription = if (expanded) "Collapse" else "Expand",
+                RotatingChevron(
+                    expanded = expanded,
                     tint = palette.textFaint,
-                    modifier = Modifier.size(18.dp),
+                    contentDescription = if (expanded) "Collapse" else "Expand",
                 )
             }
         }
-        AnimatedVisibility(visible = expanded && hasBody) {
+        AnimatedVisibility(
+            visible = expanded && hasBody,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             Column {
                 Box(
                     Modifier
@@ -367,15 +528,40 @@ fun ToolCard(part: ToolPart, modifier: Modifier = Modifier) {
                     val input = part.inputPretty.ifBlank { part.inputText }
                     if (input.isNotBlank()) {
                         ToolSectionLabel("Input")
-                        MonoText(input)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .background(palette.layer2)
+                                .padding(8.dp),
+                        ) {
+                            Text(
+                                text = input,
+                                style = MonoStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                color = palette.textMuted,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 320.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                            )
+                        }
                     }
                     if (part.output.isNotBlank()) {
                         ToolSectionLabel("Output")
-                        MonoText(part.output)
+                        Text(
+                            text = toolOutputPreview(part.output),
+                            style = MonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = palette.textMuted,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                     part.error?.takeIf { it.isNotBlank() }?.let { error ->
                         ToolSectionLabel("Error")
-                        Text(error, style = MonoStyle, color = palette.danger)
+                        Text(
+                            error,
+                            style = MonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = palette.danger,
+                        )
                     }
                 }
             }
@@ -388,30 +574,15 @@ private fun ToolSectionLabel(text: String) {
     MicroLabel(text, LocalOcPalette.current.textFaint)
 }
 
-@Composable
-private fun MonoText(text: String) {
-    val palette = LocalOcPalette.current
-    // Cap very long tool output so a huge log can't jank the timeline.
-    val shown = remember(text) {
-        val lines = text.lines()
-        if (lines.size > 120) lines.take(120).joinToString("\n") + "\n… (${lines.size - 120} more lines)"
-        else text
-    }
-    Text(
-        text = shown,
-        style = MonoStyle,
-        color = palette.textMuted,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 320.dp)
-            .horizontalScroll(rememberScrollState()),
-    )
-}
-
 /**
  * Permission dock — upstream desktop shows these docked above the composer
  * (not as modals): "Allow once / Always / Reject". Reject is the danger action.
  * Flat bordered strip: 1dp strong border, layer1, small clip, 1dp divider.
+ *
+ * Visibility is caller-gated (ChatScreen only composes this for a pending
+ * permission), so the entrance animation is internal: it starts hidden and
+ * flips visible on first composition. The public API is unchanged; the exit
+ * animation only plays if a future caller keeps it composed while hiding it.
  */
 @Composable
 fun PermissionDock(
@@ -420,8 +591,16 @@ fun PermissionDock(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalOcPalette.current
+    var visible by remember(permission.id) { mutableStateOf(false) }
+    LaunchedEffect(permission.id) { visible = true }
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+        modifier = modifier,
+    ) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
             .background(palette.layer1)
@@ -477,6 +656,7 @@ fun PermissionDock(
                 modifier = Modifier.weight(1f),
             ) { Text("Reject", color = palette.danger) }
         }
+    }
     }
 }
 

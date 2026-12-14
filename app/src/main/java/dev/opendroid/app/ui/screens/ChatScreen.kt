@@ -4,10 +4,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,15 +44,19 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,7 +75,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,13 +97,15 @@ import dev.opendroid.app.ui.components.MessageRow
 import dev.opendroid.app.ui.components.PermissionDock
 import dev.opendroid.app.ui.components.ToolApprovalDock
 import dev.opendroid.app.ui.theme.LocalOcPalette
+import dev.opendroid.app.ui.theme.MicroMonoStyle
 import dev.opendroid.app.ui.theme.MonoStyle
 import dev.opendroid.app.viewmodel.ChatViewModel
+import dev.opendroid.app.viewmodel.PendingQuestion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
@@ -97,8 +117,13 @@ fun ChatScreen(
     val models by viewModel.models.collectAsStateWithLifecycle()
     val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
+    val pendingQuestion by viewModel.pendingQuestion.collectAsStateWithLifecycle()
     val palette = LocalOcPalette.current
     val listState = rememberLazyListState()
+    val hapticFeedback = LocalHapticFeedback.current
+    val sendInteractionSource = remember { MutableInteractionSource() }
+    val sendPressed by sendInteractionSource.collectIsPressedAsState()
+    val sendScale by animateFloatAsState(if (sendPressed) 0.88f else 1f, label = "sendScale")
 
     var draft by remember { mutableStateOf("") }
     var attachError by remember { mutableStateOf<String?>(null) }
@@ -244,6 +269,7 @@ fun ChatScreen(
                         MessageRow(
                             message = message,
                             isLastAssistant = message.id == lastAssistantId,
+                            modifier = Modifier.animateItem(),
                         )
                     }
                     item {
@@ -272,13 +298,33 @@ fun ChatScreen(
             }
 
             // Standalone tool-approval dock — also above the composer.
-            pendingApproval?.let { approval ->
-                ToolApprovalDock(
-                    name = approval.name,
-                    argsPreview = approval.argsPreview,
-                    onResolve = { allowed -> viewModel.resolveApproval(allowed) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
+            AnimatedVisibility(
+                visible = pendingApproval != null,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+            ) {
+                pendingApproval?.let { approval ->
+                    ToolApprovalDock(
+                        name = approval.name,
+                        argsPreview = approval.argsPreview,
+                        onResolve = { allowed -> viewModel.resolveApproval(allowed) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = pendingQuestion != null,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+            ) {
+                pendingQuestion?.let { question ->
+                    PendingQuestionCard(
+                        question = question,
+                        onAnswer = { answer -> viewModel.answerQuestion(answer) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
             }
 
             // Composer
@@ -358,6 +404,7 @@ fun ChatScreen(
                 ) {
                     IconButton(
                         onClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             attachError = null
                             photoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -406,11 +453,17 @@ fun ChatScreen(
                     } else {
                         IconButton(
                             onClick = {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.send(draft)
                                 draft = ""
                                 attachError = null
                             },
                             enabled = draft.isNotBlank() || pendingAttachments.isNotEmpty(),
+                            interactionSource = sendInteractionSource,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = sendScale
+                                scaleY = sendScale
+                            },
                         ) {
                             Icon(
                                 Icons.Filled.Send,
@@ -482,6 +535,142 @@ fun ChatScreen(
                 showModels = false
             },
         )
+    }
+}
+
+@Composable
+private fun PendingQuestionCard(
+    question: PendingQuestion,
+    onAnswer: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOcPalette.current
+    val haptic = LocalHapticFeedback.current
+    var selectedOptionIndex by remember(question) { mutableStateOf<Int?>(null) }
+    var customSelected by remember(question) { mutableStateOf(false) }
+    var customText by remember(question) { mutableStateOf("") }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(palette.layer1)
+            .border(1.dp, palette.borderStrong, MaterialTheme.shapes.small)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = "QUESTION", style = MicroMonoStyle, color = palette.accent, maxLines = 1)
+        Text(
+            text = question.question,
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.textBase,
+        )
+        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.border))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            question.options.forEachIndexed { index, option ->
+                QuestionOptionRow(
+                    text = option,
+                    selected = selectedOptionIndex == index,
+                    showEditIcon = false,
+                    onClick = {
+                        selectedOptionIndex = index
+                        customSelected = false
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAnswer(option)
+                    },
+                )
+            }
+            QuestionOptionRow(
+                text = "Other — type your own answer",
+                selected = customSelected,
+                showEditIcon = true,
+                onClick = {
+                    customSelected = true
+                    selectedOptionIndex = null
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                },
+            )
+        }
+        AnimatedVisibility(
+            visible = customSelected,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { customText = it },
+                    placeholder = { Text("Your answer") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAnswer(customText.trim())
+                    },
+                    enabled = customText.isNotBlank(),
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                ) { Text("Send") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionOptionRow(
+    text: String,
+    selected: Boolean,
+    showEditIcon: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalOcPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val filled = pressed || selected
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(interactionSource = interactionSource, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .border(1.5.dp, if (filled) palette.accent else palette.textMuted, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (filled) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(palette.accent))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.textBase,
+            modifier = Modifier.weight(1f),
+        )
+        if (showEditIcon) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Filled.Edit,
+                contentDescription = "Type your own answer",
+                tint = if (selected) palette.accent else palette.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

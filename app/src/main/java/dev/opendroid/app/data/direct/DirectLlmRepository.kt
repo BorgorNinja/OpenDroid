@@ -12,6 +12,7 @@ import dev.opendroid.app.data.tools.ToolContracts
 import dev.opendroid.app.data.tools.ToolExecutor
 import dev.opendroid.app.data.tools.ToolInvocation
 import dev.opendroid.app.data.tools.ToolOutcome
+import dev.opendroid.app.data.tools.UserQuestionGate
 import dev.opendroid.app.data.tools.Workspace
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.AttachmentKind
@@ -120,6 +121,7 @@ class DirectLlmRepository(
     private val client: OkHttpClient = defaultClient(),
     storeFile: File = File(context.filesDir, "standalone_sessions.json"),
     private val approvalGate: ToolApprovalGate? = null,
+    private val questionGate: UserQuestionGate? = null,
 ) : AgentRepository {
 
     private val store = LocalStore(storeFile)
@@ -302,7 +304,7 @@ class DirectLlmRepository(
             add(buildJsonObject { put("role", "system"); put("content", systemPrompt) })
             addAll(history)
         }
-        val executor: ToolExecutor? = if (toolsAdvertised) DefaultToolExecutor(context) else null
+        val executor: ToolExecutor? = if (toolsAdvertised) DefaultToolExecutor(context, questionGate = questionGate, sharedFolderUri = s.sharedFolderUri) else null
 
         val reasoning = StringBuilder()
         val content = StringBuilder()

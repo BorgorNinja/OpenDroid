@@ -31,14 +31,20 @@ interface ToolApprovalGate {
     suspend fun approve(toolName: String, argsPreview: String): Boolean
 }
 
+interface UserQuestionGate {
+    suspend fun ask(question: String, options: List<String>): String?
+}
+
 object ToolContracts {
     const val MAX_TOOL_ROUNDS = 6
 
     private const val WORKSPACE = "/sdcard/Android/data/<pkg>/files/workspace"
     private val PATH_NOTE =
         "Paths are relative to the workspace ($WORKSPACE), the app-private sandbox; " +
-            "absolute paths outside the workspace and `..` traversal out of it are rejected, " +
-            "and access outside the workspace is not allowed."
+            "absolute paths outside the workspace and `..` traversal out of it are rejected."
+
+    private const val SHARED_NOTE =
+        "Paths are relative to the workspace, or prefixed with shared/ to use the user's shared folder (e.g. shared/notes.txt) if one is configured."
 
     val readOnlyNames: Set<String> = setOf(
         "list_files",
@@ -48,18 +54,23 @@ object ToolContracts {
         "web_search",
         "web_fetch",
         "device_info",
+        "debian_status",
+        "ask_user_question",
     )
 
     val writeNames: Set<String> = setOf(
         "write_file",
         "edit_file",
         "execute_command",
+        "debian_install",
+        "debian_exec",
+        "debian_remove",
     )
 
     val specs: List<ToolSpec> = listOf(
         ToolSpec(
             name = "list_files",
-            description = "List immediate files and directories in the workspace. $PATH_NOTE",
+            description = "List immediate files and directories in the workspace. $PATH_NOTE $SHARED_NOTE",
             parameters = objectSchema(
                 properties = buildJsonObject {
                     put(
@@ -72,7 +83,7 @@ object ToolContracts {
         ToolSpec(
             name = "read_file",
             description = "Read a text file from the workspace and return it with line numbers. $PATH_NOTE " +
-                "Use offset/limit to page through large files; output is capped at 64 KB (default 200 lines). Binary files are rejected.",
+                "Use offset/limit to page through large files; output is capped at 64 KB (default 200 lines). Binary files are rejected. $SHARED_NOTE",
             parameters = objectSchema(
                 properties = buildJsonObject {
                     put("path", stringProp("File path relative to the workspace."))
@@ -85,7 +96,7 @@ object ToolContracts {
         ToolSpec(
             name = "search_files",
             description = "Search text files in the workspace for a regular expression (regex grep) and return matching lines with file paths and line numbers. $PATH_NOTE " +
-                "Results are capped at 100 matches; binary files are skipped.",
+                "Results are capped at 100 matches; binary files are skipped. $SHARED_NOTE",
             parameters = objectSchema(
                 properties = buildJsonObject {
                     put("pattern", stringProp("Regular expression to search for."))
@@ -100,7 +111,7 @@ object ToolContracts {
         ToolSpec(
             name = "glob_files",
             description = "Find workspace files matching a glob pattern (for example `**/*.kt`). $PATH_NOTE " +
-                "Results are capped at 200 entries.",
+                "Results are capped at 200 entries. $SHARED_NOTE",
             parameters = objectSchema(
                 properties = buildJsonObject {
                     put("pattern", stringProp("Glob pattern, for example `**/*.kt` or `src/**`."))
@@ -145,7 +156,7 @@ object ToolContracts {
         ToolSpec(
             name = "write_file",
             description = "Write text content to a file in the workspace, creating parent directories as needed and overwriting any existing file. $PATH_NOTE " +
-                "Write access is limited to the sandbox workspace.",
+                "Write access is limited to the sandbox workspace. $SHARED_NOTE",
             parameters = objectSchema(
                 properties = buildJsonObject {
                     put("path", stringProp("File path relative to the workspace."))
@@ -157,7 +168,7 @@ object ToolContracts {
         ToolSpec(
             name = "edit_file",
             description = "Replace an exact string in a workspace file with new text. $PATH_NOTE " +
-                "The old string must occur exactly once in the file; the edit is rejected if it occurs zero or multiple times.",
+                "The old string must occur exactly once in the file; the edit is rejected if it occurs zero or multiple times. $SHARED_NOTE",
             parameters = objectSchema(
                 properties = buildJsonObject {
                     put("path", stringProp("File path relative to the workspace."))
@@ -181,6 +192,46 @@ object ToolContracts {
                 required = listOf("command"),
             ),
         ),
+        ToolSpec(
+            name = "debian_status",
+            description = "Report status of the agent-managed Debian 12 proot environment (installed? size? path?) and the proot binary availability.",
+            parameters = objectSchema(properties = JsonObject(emptyMap())),
+        ),
+        ToolSpec(
+            name = "debian_install",
+            description = "Download (16MB) and extract the Debian 12 slim rootfs into the app's private storage, once. Requires network; takes 1-3 minutes. After this, debian_exec can run apt-get/dpkg/full GNU tools. Workspace files remain at /workspace.",
+            parameters = objectSchema(properties = JsonObject(emptyMap())),
+        ),
+        ToolSpec(
+            name = "debian_exec",
+            description = "Run a bash command inside the Debian proot environment (apt-get works; /workspace bind-mounted; cwd /workspace). Fails with Err if Debian is not installed — call debian_install first. Output capped 32KB.",
+            parameters = objectSchema(
+                properties = buildJsonObject {
+                    put("command", stringProp("Bash command to run inside the Debian proot environment; cwd is /workspace."))
+                    put("timeoutSeconds", integerProp("Timeout in seconds; default 120, max 600."))
+                },
+                required = listOf("command"),
+            ),
+        ),
+        ToolSpec(
+            name = "debian_remove",
+            description = "Delete the Debian rootfs to reclaim space. Workspace files are NOT touched.",
+            parameters = objectSchema(properties = JsonObject(emptyMap())),
+        ),
+        ToolSpec(
+            name = "ask_user_question",
+            description = "Ask the user a clarifying multiple-choice question and WAIT for their answer. " +
+                "Provide 2-4 short options; the user may pick one or type their own answer " +
+                "(shown as the last 'Other' option in the UI — do not list a custom-answer option yourself). " +
+                "Use when genuinely blocked on a decision.",
+            parameters = objectSchema(
+                properties = buildJsonObject {
+                    put("question", stringProp("The question to ask the user."))
+                    put("options", arrayProp("Short answer options (minItems 2, maxItems 4)."))
+                },
+                required = listOf("question", "options"),
+            ),
+        ),
     )
 
     fun spec(name: String): ToolSpec? = specs.firstOrNull { it.name == name }
@@ -193,6 +244,14 @@ object ToolContracts {
     private fun integerProp(description: String): JsonObject = buildJsonObject {
         put("type", "integer")
         put("description", description)
+    }
+
+    private fun arrayProp(description: String): JsonObject = buildJsonObject {
+        put("type", "array")
+        put("description", description)
+        put("items", buildJsonObject {
+            put("type", "string")
+        })
     }
 
     private fun objectSchema(

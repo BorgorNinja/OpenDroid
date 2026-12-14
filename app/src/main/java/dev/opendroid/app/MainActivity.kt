@@ -5,6 +5,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -13,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.opendroid.app.ui.screens.ChatScreen
@@ -52,52 +60,65 @@ private fun AppRoot(container: AppContainer) {
     fun push(route: String) { stack = stack + route }
     fun back() { if (stack.size > 1) stack = stack.dropLast(1) }
     BackHandler(enabled = stack.size > 1) { back() }
+    val hapticFeedback = LocalHapticFeedback.current
 
     val route = stack.last()
-    when {
-        route == "sessions" -> {
-            val vm: SessionListViewModel = viewModel(factory = SessionListViewModel.factory(container))
-            SessionsScreen(
-                viewModel = vm,
-                onOpenSession = { id, title ->
-                    titles = titles + (id to title)
-                    push("chat/$id")
-                },
-                onOpenSettings = { push("settings") },
-            )
-        }
-        route == "settings" -> {
-            val vm: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(container))
-            SettingsScreen(
-                viewModel = vm,
-                onBack = { back() },
-                onOpenPrompt = { push("prompt") },
-            )
-        }
-        route == "prompt" -> {
-            val settings by container.settings.settings.collectAsStateWithLifecycle()
-            PromptViewerScreen(settings = settings, onBack = { back() })
-        }
-        route.startsWith("chat/") -> {
-            val sessionID = route.removePrefix("chat/")
-            val vm: ChatViewModel = viewModel(
-                key = "chat-$sessionID",
-                factory = ChatViewModel.factory(container, sessionID),
-            )
-            ChatScreen(
-                viewModel = vm,
-                title = titles[sessionID] ?: "Session",
-                onBack = { back() },
-                onOpenDiff = { push("diff/$sessionID") },
-            )
-        }
-        route.startsWith("diff/") -> {
-            val sessionID = route.removePrefix("diff/")
-            val vm: ChatViewModel = viewModel(
-                key = "chat-$sessionID",
-                factory = ChatViewModel.factory(container, sessionID),
-            )
-            DiffScreen(viewModel = vm, onBack = { back() })
+    AnimatedContent(
+        targetState = route,
+        transitionSpec = {
+            (fadeIn() + slideInHorizontally { it / 3 }) togetherWith
+                (fadeOut() + slideOutHorizontally { -it / 3 })
+        },
+        label = "appNavigation",
+    ) { currentRoute ->
+        when {
+            currentRoute == "sessions" -> {
+                val vm: SessionListViewModel =
+                    viewModel(factory = SessionListViewModel.factory(container))
+                SessionsScreen(
+                    viewModel = vm,
+                    onOpenSession = { id, title ->
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        titles = titles + (id to title)
+                        push("chat/$id")
+                    },
+                    onOpenSettings = { push("settings") },
+                )
+            }
+            currentRoute == "settings" -> {
+                val vm: SettingsViewModel =
+                    viewModel(factory = SettingsViewModel.factory(container))
+                SettingsScreen(
+                    viewModel = vm,
+                    onBack = { back() },
+                    onOpenPrompt = { push("prompt") },
+                )
+            }
+            currentRoute == "prompt" -> {
+                val settings by container.settings.settings.collectAsStateWithLifecycle()
+                PromptViewerScreen(settings = settings, onBack = { back() })
+            }
+            currentRoute.startsWith("chat/") -> {
+                val sessionID = currentRoute.removePrefix("chat/")
+                val vm: ChatViewModel = viewModel(
+                    key = "chat-$sessionID",
+                    factory = ChatViewModel.factory(container, sessionID),
+                )
+                ChatScreen(
+                    viewModel = vm,
+                    title = titles[sessionID] ?: "Session",
+                    onBack = { back() },
+                    onOpenDiff = { push("diff/$sessionID") },
+                )
+            }
+            currentRoute.startsWith("diff/") -> {
+                val sessionID = currentRoute.removePrefix("diff/")
+                val vm: ChatViewModel = viewModel(
+                    key = "chat-$sessionID",
+                    factory = ChatViewModel.factory(container, sessionID),
+                )
+                DiffScreen(viewModel = vm, onBack = { back() })
+            }
         }
     }
 }

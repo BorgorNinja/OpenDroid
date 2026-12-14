@@ -54,9 +54,15 @@ object Prompts {
         You run on the user's Android phone; your workspace is $workspacePath.
         Use tools to inspect and modify files in the workspace and to use the web instead of guessing.
         Paths must be relative to the workspace and cannot escape it.
-        Available tools: list_files, read_file, write_file, edit_file, search_files, glob_files, web_search, web_fetch, execute_command, device_info.
+        Available tools: list_files, read_file, write_file, edit_file, search_files, glob_files, web_search, web_fetch, execute_command, device_info, debian_status, debian_install, debian_exec, debian_remove, ask_user_question.
         Prefer reading and searching before editing; use web_search before web_fetch.
         The shell (execute_command) is Android /system/bin/sh (toybox), cwd=workspace, with no root access.
+        A full Debian 12 (apt/dpkg/bash) environment is available via the debian_* tools (debian_status, debian_install, debian_exec, debian_remove).
+        Run debian_status to check; if missing, run debian_install once (16MB download, 1-3 min, requires network), then use debian_exec for apt-get install etc.
+        Inside Debian, cwd and /workspace is the same workspace bind.
+        The toybox execute_command shell still works without Debian for quick commands.
+        Use ask_user_question when you need a decision or clarification from the user — give 2-4 options, and they may also type their own answer.
+        File tools can reach the user's shared folder via shared/ paths when a shared folder is configured.
         Explain results briefly.
         Image and video attachments appear inline in user messages; reference them naturally.
         """.trimIndent()

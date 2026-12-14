@@ -31,6 +31,16 @@ and ships a scripted **Demo mode** for trying the UI with no key at all.
 - **Chat timeline** — user prompt blocks, assistant Markdown (headings, lists, inline code,
   links, fenced code with copy), collapsible **Thought** (reasoning) disclosures, and
   collapsible **tool-call cards** (streaming input → running → completed/error, output caps).
+- **Prettified tool logs** — collapsed tool calls show a one-line, human-readable summary
+  (display-only; tap to expand the full input/output).
+- **Task-done feedback** — a toast and a local notification when the agent finishes a task.
+- **Start on boot (opt-in)** — when enabled, the agent service is started on boot
+  (service start only).
+- **Clarification questions** — the agent can ask a question with 2–4 options via
+  `ask_user_question`; you may also type your own custom answer.
+- **Shared folder** — pick a folder on `/sdcard` via the system file picker (SAF) in
+  Settings; file tools can then reach it via `shared/` paths when configured.
+- **Animated transitions** — sliding/animated transitions between screens.
 - **Permissions** — upstream-style dock above the composer: **Allow once / Always / Reject**.
 - **Agents & models** — Build / Plan / Explore / General agent picker and a searchable
   model picker, applied from the next model call. In Standalone mode the picker lists your
@@ -44,6 +54,12 @@ and ships a scripted **Demo mode** for trying the UI with no key at all.
   is not editable) · Server: server URL + password/token, pairing-code redemption
   (`opencode pair` link/code → token) · Demo-mode toggle, light/dark/system theme,
   default agent, and a **system-prompt preview** showing OpenCode's own prompt assembly.
+- **Agent-managed Debian** — in Standalone mode the agent can manage a Debian 12
+  environment itself via `debian_status` / `debian_install` / `debian_exec` /
+  `debian_remove` (agent-only management — no UI controls; Settings status is
+  display-only): a 16MB one-time download hosted as a release asset, run under
+  proot with apt/dpkg/bash and the workspace bound at `/workspace`. The toybox
+  shell remains the default for quick commands without Debian.
 - **Updater** — checks GitHub Releases, downloads the release APK, and installs it in place
   (see [Updating](#updating)).
 - **Demo mode** — seeded sessions and a scripted agent run
@@ -64,8 +80,10 @@ and ships a scripted **Demo mode** for trying the UI with no key at all.
 3. Start chatting, and switch models any time from the chat model picker. Sessions are
    stored on-device; requests go phone → the fixed Go endpoint over HTTPS with
    `Authorization: Bearer <key>` and an `x-opencode-session` header, using OpenCode's
-   ported system prompt. The model can talk and reason, but cannot touch files — that
-   needs Server mode below.
+   ported system prompt. The model can talk and reason and use the on-device
+   tools; when asked, it can also manage a Debian 12 environment via the
+   `debian_*` tools (see Features), with the toybox shell remaining the default
+   for quick commands. Server mode below gives full tool execution on that machine.
 
 ## Connecting to an OpenCode server (advanced — full tool execution)
 
@@ -189,8 +207,9 @@ See [docs/UPSTREAM.md](docs/UPSTREAM.md) for the full map: design tokens
 ## Limitations (v1)
 
 - Attachments are UI-only (the chip is shown; file upload is not wired yet).
-- No push notifications (foreground SSE + refetch-on-resume covers v1; upstream's
-  experimental push registration API is a follow-up).
+- No remote push notifications (only the local task-done toast/notification above;
+  foreground SSE + refetch-on-resume covers v1; upstream's experimental push
+  registration API is a follow-up).
 - No terminal/file-tree panes (desktop-only surfaces).
 - Password stored in plaintext DataStore preferences (Keystore-backed encryption is a
   planned follow-up).
