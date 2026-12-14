@@ -55,22 +55,28 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ci-keystore/debug.keystore
-          key: opendroid-debug-keystore-v2
+          key: opendroid-debug-keystore-v3
 
-      - name: Ensure debug keystore exists
+      # Explicit signing via release-signing.properties (NOT AGP's magic
+      # debug keystore lookup, which ignored the seeded file in release
+      # builds). Generated once, then carried by the cache above.
+      - name: Ensure stable signing keystore
         shell: bash
         run: |
-          mkdir -p "$HOME/.android" .ci-keystore
-          if [ -f .ci-keystore/debug.keystore ]; then
-            cp .ci-keystore/debug.keystore "$HOME/.android/debug.keystore"
-          elif [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+          mkdir -p .ci-keystore
+          if [ ! -f .ci-keystore/debug.keystore ]; then
+            keytool -genkeypair -keystore .ci-keystore/debug.keystore \
               -storepass android -keypass android -alias androiddebugkey \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          cp "$HOME/.android/debug.keystore" .ci-keystore/debug.keystore
-          ls -la "$HOME/.android/debug.keystore" .ci-keystore/debug.keystore
+          cat > release-signing.properties <<EOF
+          storeFile=$GITHUB_WORKSPACE/.ci-keystore/debug.keystore
+          storePassword=android
+          keyAlias=androiddebugkey
+          keyPassword=android
+          EOF
+          keytool -list -v -keystore .ci-keystore/debug.keystore -storepass android | grep SHA256
 
       # Optional stable release signing. Add these repository secrets to sign
       # releases with a persistent key (required for in-place updates):
@@ -95,7 +101,13 @@ jobs:
           EOF
             echo "Release signing enabled."
           else
-            echo "No KEYSTORE_BASE64 secret — building with debug signing."
+            cat > release-signing.properties <<EOF
+          storeFile=$GITHUB_WORKSPACE/.ci-keystore/debug.keystore
+          storePassword=android
+          keyAlias=androiddebugkey
+          keyPassword=android
+          EOF
+            echo "No KEYSTORE_BASE64 secret — signing with cached stable CI keystore."
           fi
 
       - name: Unit tests
@@ -107,6 +119,10 @@ jobs:
             -PappVersionName=${{ steps.version.outputs.version }} \
             -PappVersionCode=${{ steps.version.outputs.version_code }} \
             -PupdateRepository=${{ github.repository }}
+
+      - name: Print signing fingerprint
+        shell: bash
+        run: keytool -list -v -keystore .ci-keystore/debug.keystore -storepass android | grep SHA256
 
       - name: Name the APK
         shell: bash

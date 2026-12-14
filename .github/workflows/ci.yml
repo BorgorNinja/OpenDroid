@@ -34,29 +34,35 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ci-keystore/debug.keystore
-          key: opendroid-debug-keystore-v2
+          key: opendroid-debug-keystore-v3
 
-      - name: Ensure debug keystore exists
+      # Explicit signing via release-signing.properties (NOT AGP's magic
+      # debug keystore lookup, which ignored the seeded file in release
+      # builds). Generated once, then carried by the cache above.
+      - name: Ensure stable signing keystore
         shell: bash
         run: |
-          mkdir -p "$HOME/.android" .ci-keystore
-          if [ -f .ci-keystore/debug.keystore ]; then
-            cp .ci-keystore/debug.keystore "$HOME/.android/debug.keystore"
-          elif [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+          mkdir -p .ci-keystore
+          if [ ! -f .ci-keystore/debug.keystore ]; then
+            keytool -genkeypair -keystore .ci-keystore/debug.keystore \
               -storepass android -keypass android -alias androiddebugkey \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          cp "$HOME/.android/debug.keystore" .ci-keystore/debug.keystore
-          ls -la "$HOME/.android/debug.keystore" .ci-keystore/debug.keystore
+          cat > release-signing.properties <<EOF
+          storeFile=$GITHUB_WORKSPACE/.ci-keystore/debug.keystore
+          storePassword=android
+          keyAlias=androiddebugkey
+          keyPassword=android
+          EOF
+          keytool -list -v -keystore .ci-keystore/debug.keystore -storepass android | grep SHA256
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
-      - name: Assemble debug APK
+      - name: Assemble release APK (stable CI signing)
         run: |
-          ./gradlew assembleDebug --stacktrace \
+          ./gradlew assembleRelease --stacktrace \
             -PupdateRepository=${{ github.repository }} \
             -PappVersionName="0.3.0-nightly" \
             -PappVersionCode=2500
@@ -65,7 +71,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: opendroid-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
       # Rolling Nightly release: every successful push to main replaces the
@@ -80,7 +86,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/OpenDroid-nightly.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/OpenDroid-nightly.apk
           if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
           fi
