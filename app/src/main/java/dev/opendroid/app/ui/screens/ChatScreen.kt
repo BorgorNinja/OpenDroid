@@ -115,18 +115,25 @@ fun ChatScreen(
             attachError = null
             composeScope.launch {
                 importingAttachment = true
+                var firstFailure: String? = null
                 val imported = withContext(Dispatchers.IO) {
                     uris.mapNotNull { uri ->
-                        runCatching { AttachmentStore.import(importContext, uri) }.getOrNull()
+                        runCatching { AttachmentStore.import(importContext, uri) }
+                            .onFailure { error ->
+                                if (firstFailure == null) {
+                                    firstFailure = error.message ?: error.javaClass.simpleName
+                                }
+                            }
+                            .getOrNull()
                     }
                 }
                 importingAttachment = false
                 if (imported.isNotEmpty()) viewModel.addPendingAttachments(imported)
                 if (imported.size < uris.size) {
                     attachError = if (imported.isEmpty()) {
-                        "Couldn't import the selected attachment(s)."
+                        "Couldn't import attachment: ${firstFailure ?: "unknown error"}"
                     } else {
-                        "Imported ${imported.size} of ${uris.size} attachments."
+                        "Imported ${imported.size} of ${uris.size} attachments. Failed: ${firstFailure ?: "unknown error"}"
                     }
                 }
             }

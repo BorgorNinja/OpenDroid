@@ -3,11 +3,16 @@ package dev.opendroid.app.data.attachments
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import androidx.annotation.RequiresApi
 import dev.opendroid.app.domain.AttachmentKind
 import dev.opendroid.app.domain.AttachmentPart
 import kotlinx.coroutines.Dispatchers
@@ -77,7 +82,7 @@ object AttachmentStore {
         }
         val id = UUID.randomUUID().toString()
         return when (kind) {
-            AttachmentKind.IMAGE -> importImage(context, uri, dir, id, name)
+            AttachmentKind.IMAGE -> importImage(context, uri, dir, id, name, mime.orEmpty())
             AttachmentKind.VIDEO -> importVideo(context, uri, dir, id, name, mime.orEmpty())
         }
     }
@@ -88,21 +93,30 @@ object AttachmentStore {
         dir: File,
         id: String,
         name: String,
+        mime: String,
     ): AttachmentPart {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, bounds)
-        } ?: throw IllegalArgumentException("Cannot open attachment: $name")
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            throw IllegalArgumentException("Unsupported or corrupt image: $name")
+        // BitmapFactory cannot decode HEIC/AVIF on many Android versions, so
+        // try ImageDecoder first (API 28+, handles HEIF/AVIF/WebP + EXIF
+        // orientation), fall back to sampled BitmapFactory, and finally to
+        // storing the original bytes (import succeeds; the gateway decides).
+        val bitmap = decodeImageBitmap(context, uri)
+        if (bitmap == null) {
+            val dest = File(dir, "$id${videoExtension(mime, name)}")
+            copyWithCap(context, uri, dest, name)
+            return AttachmentPart(
+                id = id,
+                kind = AttachmentKind.IMAGE,
+                name = name,
+                path = dest.absolutePath,
+                mime = mime.ifBlank { "image/jpeg" },
+                byteSize = dest.length(),
+                width = 0,
+                height = 0,
+                durationMs = 0L,
+                thumbnailPath = "",
+                framePaths = emptyList(),
+            )
         }
-        val sampleSize = calculateInSampleSize(
-            bounds.outWidth, bounds.outHeight, MAX_IMAGE_DIMENSION,
-        )
-        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, decodeOptions)
-        } ?: throw IllegalArgumentException("Unsupported or corrupt image: $name")
 
         val scaled = scaledBitmap(bitmap, MAX_IMAGE_DIMENSION)
         val dest = File(dir, "$id.jpg")
@@ -129,6 +143,71 @@ object AttachmentStore {
             if (scaled !== bitmap) scaled.recycle()
             bitmap.recycle()
         }
+    }
+
+    private fun decodeImageBitmap(context: Context, uri: Uri): Bitmap? {
+        val viaDecoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { decodeWithImageDecoder(context, uri) }.getOrNull()
+        } else {
+            null
+        }
+        return viaDecoder ?: decodeWithBitmapFactory(context, uri)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeWithImageDecoder(context: Context, uri: Uri): Bitmap? {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val size = info.size
+            val longest = maxOf(size.width, size.height)
+            if (longest > MAX_IMAGE_DIMENSION) {
+                val scale = MAX_IMAGE_DIMENSION.toFloat() / longest.toFloat()
+                decoder.setTargetSize(
+                    (size.width * scale).roundToInt().coerceIn(1, MAX_IMAGE_DIMENSION),
+                    (size.height * scale).roundToInt().coerceIn(1, MAX_IMAGE_DIMENSION),
+                )
+            }
+        }
+    }
+
+    private fun decodeWithBitmapFactory(context: Context, uri: Uri): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sampleSize = calculateInSampleSize(
+            bounds.outWidth, bounds.outHeight, MAX_IMAGE_DIMENSION,
+        )
+        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, decodeOptions)
+        } ?: return null
+        return applyExifRotation(context, uri, bitmap)
+    }
+
+    private fun applyExifRotation(context: Context, uri: Uri, bitmap: Bitmap): Bitmap {
+        val rotation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val matrix = Matrix()
+        when (rotation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return bitmap
+        }
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated !== bitmap) bitmap.recycle()
+        return rotated
     }
 
     private fun importVideo(
