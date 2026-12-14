@@ -10,6 +10,8 @@ import dev.opendroid.app.data.AgentRepository
 import dev.opendroid.app.data.Updater
 import dev.opendroid.app.data.remote.RemoteAgentRepository
 import dev.opendroid.app.data.settings.AppSettings
+import dev.opendroid.app.data.tools.ToolApprovalGate
+import dev.opendroid.app.domain.AttachmentPart
 import dev.opendroid.app.domain.ChatMessage
 import dev.opendroid.app.domain.ChatUiState
 import dev.opendroid.app.domain.DiffFile
@@ -19,13 +21,62 @@ import dev.opendroid.app.domain.Reducer
 import dev.opendroid.app.domain.ServerEvent
 import dev.opendroid.app.domain.SessionItem
 import dev.opendroid.app.ui.theme.AppThemeMode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
+
+data class PendingToolApproval(val name: String, val argsPreview: String)
+
+/**
+ * Bridges blocking tool-approval requests from the standalone repository
+ * (background scope) to the chat UI (main thread). One pending approval at
+ * a time: a new [approve] denies any previous waiter. [resolve] completes
+ * the current waiter; timeout/cancellation denies and clears [pending].
+ */
+class ToolApprovalBus : ToolApprovalGate {
+    val pending = MutableStateFlow<PendingToolApproval?>(null)
+
+    private val lock = Any()
+    private var current: CompletableDeferred<Boolean>? = null
+
+    override suspend fun approve(toolName: String, argsPreview: String): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        synchronized(lock) {
+            current?.takeIf { !it.isCompleted }?.complete(false)
+            current = deferred
+            pending.value = PendingToolApproval(toolName, argsPreview.take(800))
+        }
+        try {
+            return withTimeoutOrNull(APPROVAL_TIMEOUT_MS) { deferred.await() } ?: false
+        } finally {
+            synchronized(lock) {
+                if (current === deferred) {
+                    current = null
+                    pending.value = null
+                }
+            }
+        }
+    }
+
+    fun resolve(allowed: Boolean) {
+        synchronized(lock) {
+            val deferred = current
+            current = null
+            pending.value = null
+            deferred?.complete(allowed)
+        }
+    }
+
+    private companion object {
+        const val APPROVAL_TIMEOUT_MS = 5 * 60 * 1000L
+    }
+}
 
 class SessionListViewModel(
     private val container: AppContainer,
@@ -128,6 +179,53 @@ class ChatViewModel(
     private val _diff = MutableStateFlow<List<DiffFile>>(emptyList())
     val diff: StateFlow<List<DiffFile>> = _diff.asStateFlow()
 
+    private val _pendingAttachments = MutableStateFlow<List<AttachmentPart>>(emptyList())
+    val pendingAttachments: StateFlow<List<AttachmentPart>> = _pendingAttachments.asStateFlow()
+
+    val pendingApproval: StateFlow<PendingToolApproval?> = container.toolApprovalBus.pending
+
+    fun addPendingAttachments(attachments: List<AttachmentPart>) {
+        if (attachments.isEmpty()) return
+        _pendingAttachments.update { it + attachments }
+    }
+
+    fun addPendingAttachment(attachment: AttachmentPart) =
+        addPendingAttachments(listOf(attachment))
+
+    fun removePendingAttachment(attachment: AttachmentPart) {
+        _pendingAttachments.update { list ->
+            val index = list.indexOfFirst { it === attachment || it == attachment }
+            if (index < 0) list else list.toMutableList().also { it.removeAt(index) }
+        }
+    }
+
+    fun removePendingAttachment(id: String) {
+        _pendingAttachments.update { list -> list.filterNot { it.id == id } }
+    }
+
+    fun removePendingAttachment(index: Int) {
+        _pendingAttachments.update { list ->
+            if (index !in list.indices) list else list.toMutableList().also { it.removeAt(index) }
+        }
+    }
+
+    fun clearPendingAttachments() {
+        _pendingAttachments.value = emptyList()
+    }
+
+    fun resolveApproval(allowed: Boolean) {
+        container.toolApprovalBus.resolve(allowed)
+    }
+
+    private fun drainPendingAttachments(): List<AttachmentPart> {
+        var drained: List<AttachmentPart> = emptyList()
+        _pendingAttachments.update { current ->
+            drained = current
+            emptyList()
+        }
+        return drained
+    }
+
     private var repo: AgentRepository = container.demoRepository
     private var collectJob: kotlinx.coroutines.Job? = null
     private var lastRefetchTick = 0
@@ -228,7 +326,8 @@ class ChatViewModel(
 
     fun send(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        val drained = drainPendingAttachments()
+        if (trimmed.isEmpty() && drained.isEmpty()) return
         // Local backends (standalone/demo) store the user message themselves
         // and echo it as a message.updated event — no optimistic copy needed.
         // Remote: optimistic copy now, replaced by the server transcript on
@@ -246,8 +345,11 @@ class ChatViewModel(
         }
         viewModelScope.launch {
             try {
-                repo.sendPrompt(sessionID, trimmed)
+                repo.promptWithAttachments(sessionID, trimmed, drained)
             } catch (e: Exception) {
+                if (drained.isNotEmpty()) {
+                    _pendingAttachments.update { drained + it }
+                }
                 _state.update {
                     it.copy(
                         busy = false, error = e.message,
@@ -437,6 +539,14 @@ class SettingsViewModel(
 
     fun setAgent(agentId: String) {
         viewModelScope.launch { container.settings.setAgent(agentId) }
+    }
+
+    fun setToolsEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.settings.setToolsEnabled(enabled) }
+    }
+
+    fun setToolsAutoApprove(autoApprove: Boolean) {
+        viewModelScope.launch { container.settings.setToolsAutoApprove(autoApprove) }
     }
 
     /** Test with the values currently typed in the form (no save needed). */

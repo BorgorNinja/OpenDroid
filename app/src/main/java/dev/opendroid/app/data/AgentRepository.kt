@@ -1,5 +1,6 @@
 package dev.opendroid.app.data
 
+import dev.opendroid.app.domain.AttachmentPart
 import dev.opendroid.app.domain.ChatMessage
 import dev.opendroid.app.domain.DiffFile
 import dev.opendroid.app.domain.ModelItem
@@ -32,6 +33,12 @@ interface AgentRepository {
     suspend fun fetchMessages(sessionID: String): List<ChatMessage>
 
     suspend fun sendPrompt(sessionID: String, text: String)
+
+    /** Prompt with image/video attachments. Default ignores attachments so
+     *  Demo/Remote compile untouched; Direct overrides with multimodal input. */
+    suspend fun promptWithAttachments(sessionID: String, text: String, attachments: List<AttachmentPart>) {
+        sendPrompt(sessionID, text)
+    }
     suspend fun interrupt(sessionID: String)
 
     suspend fun fetchPermissions(sessionID: String): List<PermissionUi>

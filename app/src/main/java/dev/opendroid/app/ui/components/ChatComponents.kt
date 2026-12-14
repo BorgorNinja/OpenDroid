@@ -1,17 +1,23 @@
 package dev.opendroid.app.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,9 +40,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,9 +55,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.opendroid.app.domain.Agent
+import dev.opendroid.app.domain.AttachmentKind
+import dev.opendroid.app.domain.AttachmentPart
 import dev.opendroid.app.domain.ChatMessage
 import dev.opendroid.app.domain.MessageKind
 import dev.opendroid.app.domain.PermissionUi
@@ -61,6 +74,8 @@ import dev.opendroid.app.ui.theme.LocalOcPalette
 import dev.opendroid.app.ui.theme.MicroMonoStyle
 import dev.opendroid.app.ui.theme.MonoStyle
 import dev.opendroid.app.ui.theme.MutedItalicStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Agent identity colour (theme.json `agent-*-solid`). */
 @Composable
@@ -101,6 +116,10 @@ fun MessageRow(
     val palette = LocalOcPalette.current
     when (message.kind) {
         MessageKind.User -> {
+            val attachments = message.parts.filterIsInstance<AttachmentPart>()
+            val displayText = message.text.ifBlank {
+                message.parts.filterIsInstance<TextPart>().joinToString("") { it.text }
+            }
             Row(
                 modifier = modifier
                     .fillMaxWidth()
@@ -121,12 +140,29 @@ fun MessageRow(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     MicroLabel("You", palette.textMuted)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.textBase,
-                    )
+                    if (attachments.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            attachments.forEach { part ->
+                                AttachmentThumb(
+                                    part = part,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .clip(MaterialTheme.shapes.small)
+                                        .border(1.dp, palette.border, MaterialTheme.shapes.small),
+                                )
+                            }
+                        }
+                    }
+                    if (displayText.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = displayText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textBase,
+                        )
+                    }
                 }
             }
         }
@@ -193,6 +229,14 @@ fun MessageRow(
                             )
                             is ReasoningPart -> ReasoningDisclosure(part)
                             is ToolPart -> ToolCard(part = part)
+                            is AttachmentPart -> AttachmentThumb(
+                                part = part,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .border(1.dp, palette.border, MaterialTheme.shapes.small),
+                            )
                             else -> Unit // UnknownPart: hidden (server is authoritative on refetch)
                         }
                     }
@@ -432,6 +476,168 @@ fun PermissionDock(
                 shape = MaterialTheme.shapes.small,
                 modifier = Modifier.weight(1f),
             ) { Text("Reject", color = palette.danger) }
+        }
+    }
+}
+
+/** Thumbnail for an [AttachmentPart]: sampled local decode, video play/duration overlay. */
+@Composable
+fun AttachmentThumb(part: AttachmentPart, modifier: Modifier = Modifier) {
+    val palette = LocalOcPalette.current
+    val sourcePath = part.thumbnailPath.ifBlank { part.path }
+    var bitmap by remember(sourcePath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(sourcePath) {
+        bitmap = withContext(Dispatchers.IO) { decodeSampledBitmap(sourcePath) }
+    }
+    val isVideo = part.kind == AttachmentKind.VIDEO
+    val durationLabel = part.durationMs.takeIf { it > 0L }?.let { formatAttachmentDuration(it) }
+    BoxWithConstraints(
+        modifier = modifier.background(palette.layer2),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = part.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (!isVideo) {
+            Text(
+                text = part.name.ifBlank { "?" }.take(1).uppercase(),
+                style = MonoStyle,
+                color = palette.textFaint,
+                maxLines = 1,
+            )
+        }
+        if (isVideo) {
+            val compact = maxWidth < 100.dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(if (compact) 22.dp else 40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = "Video",
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compact) 14.dp else 22.dp),
+                )
+            }
+            durationLabel?.let { label ->
+                Text(
+                    text = label,
+                    style = MicroMonoStyle,
+                    color = Color.White,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .clip(MaterialTheme.shapes.extraSmall)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun formatAttachmentDuration(durationMs: Long): String {
+    val totalSeconds = durationMs.coerceAtLeast(0L) / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(java.util.Locale.US, "%d:%02d", minutes, seconds)
+    }
+}
+
+private fun decodeSampledBitmap(path: String, maxDimension: Int = 512): Bitmap? {
+    if (path.isBlank()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+    if (longest <= 0) return null
+    var sampleSize = 1
+    while (longest / sampleSize > maxDimension) sampleSize *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return runCatching { BitmapFactory.decodeFile(path, options) }.getOrNull()
+}
+
+/**
+ * Tool-approval dock (standalone/direct mode): bordered strip docked above the
+ * composer, mirroring [PermissionDock]. Allow is the accent/primary action,
+ * Deny is the danger outline.
+ */
+@Composable
+fun ToolApprovalDock(
+    name: String,
+    argsPreview: String,
+    onResolve: (allowed: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOcPalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(palette.layer1)
+            .border(1.dp, palette.borderStrong, MaterialTheme.shapes.small)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "●", style = MonoStyle, color = palette.warning, maxLines = 1)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Allow tool? $name",
+                style = MonoStyle,
+                color = palette.textBase,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (argsPreview.isNotBlank()) {
+            Text(
+                text = argsPreview,
+                style = MonoStyle,
+                color = palette.textMuted,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(palette.border),
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { onResolve(true) },
+                shape = MaterialTheme.shapes.small,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                modifier = Modifier.weight(1f),
+            ) { Text("Allow") }
+            OutlinedButton(
+                onClick = { onResolve(false) },
+                shape = MaterialTheme.shapes.small,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.danger),
+                border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.6f)),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                modifier = Modifier.weight(1f),
+            ) { Text("Deny", color = palette.danger) }
         }
     }
 }

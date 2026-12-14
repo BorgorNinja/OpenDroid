@@ -1,9 +1,13 @@
 package dev.opendroid.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -47,15 +53,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.opendroid.app.data.attachments.AttachmentStore
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.ChatMessage
 import dev.opendroid.app.domain.ConnectionState
@@ -63,12 +73,17 @@ import dev.opendroid.app.domain.MessageKind
 import dev.opendroid.app.domain.ModelItem
 import dev.opendroid.app.domain.TextPart
 import dev.opendroid.app.ui.components.AgentDot
+import dev.opendroid.app.ui.components.AttachmentThumb
 import dev.opendroid.app.ui.components.DiffFileView
 import dev.opendroid.app.ui.components.MessageRow
 import dev.opendroid.app.ui.components.PermissionDock
+import dev.opendroid.app.ui.components.ToolApprovalDock
 import dev.opendroid.app.ui.theme.LocalOcPalette
 import dev.opendroid.app.ui.theme.MonoStyle
 import dev.opendroid.app.viewmodel.ChatViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,13 +95,43 @@ fun ChatScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val models by viewModel.models.collectAsStateWithLifecycle()
+    val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
+    val pendingApproval by viewModel.pendingApproval.collectAsStateWithLifecycle()
     val palette = LocalOcPalette.current
     val listState = rememberLazyListState()
 
     var draft by remember { mutableStateOf("") }
-    var attachment by remember { mutableStateOf<String?>(null) }
+    var attachError by remember { mutableStateOf<String?>(null) }
+    var importingAttachment by remember { mutableStateOf(false) }
     var showAgents by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
+
+    val importContext = LocalContext.current.applicationContext
+    val composeScope = rememberCoroutineScope()
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            attachError = null
+            composeScope.launch {
+                importingAttachment = true
+                val imported = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        runCatching { AttachmentStore.import(importContext, uri) }.getOrNull()
+                    }
+                }
+                importingAttachment = false
+                if (imported.isNotEmpty()) viewModel.addPendingAttachments(imported)
+                if (imported.size < uris.size) {
+                    attachError = if (imported.isEmpty()) {
+                        "Couldn't import the selected attachment(s)."
+                    } else {
+                        "Imported ${imported.size} of ${uris.size} attachments."
+                    }
+                }
+            }
+        }
+    }
 
     val lastItemKey = remember(state.messages) {
         val last = state.messages.lastOrNull()
@@ -219,6 +264,16 @@ fun ChatScreen(
                 )
             }
 
+            // Standalone tool-approval dock — also above the composer.
+            pendingApproval?.let { approval ->
+                ToolApprovalDock(
+                    name = approval.name,
+                    argsPreview = approval.argsPreview,
+                    onResolve = { allowed -> viewModel.resolveApproval(allowed) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+
             // Composer
             Column(
                 modifier = Modifier
@@ -227,20 +282,63 @@ fun ChatScreen(
                     .background(palette.bgBase)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                attachment?.let { name ->
+                attachError?.let { error ->
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    )
+                }
+                if (importingAttachment) {
+                    Text(
+                        text = "Importing attachment…",
+                        style = MonoStyle,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
+                if (pendingAttachments.isNotEmpty()) {
                     Row(
                         modifier = Modifier
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(palette.layer2)
-                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(name, style = MonoStyle, color = palette.textMuted)
-                        IconButton(onClick = { attachment = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Filled.Close, contentDescription = "Remove attachment", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                        pendingAttachments.forEach { part ->
+                            Box(Modifier.size(56.dp)) {
+                                AttachmentThumb(
+                                    part = part,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(MaterialTheme.shapes.small)
+                                        .border(1.dp, palette.border, MaterialTheme.shapes.small),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.55f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    IconButton(
+                                        onClick = { viewModel.removePendingAttachment(part.id) },
+                                        modifier = Modifier.size(20.dp),
+                                        enabled = !state.busy,
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Remove attachment",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
                 }
                 Row(
                     modifier = Modifier
@@ -252,9 +350,19 @@ fun ChatScreen(
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     IconButton(
-                        onClick = { attachment = if (attachment == null) "screenshot.png" else attachment },
+                        onClick = {
+                            attachError = null
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                            )
+                        },
+                        enabled = !state.busy && !importingAttachment,
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Attach file", tint = palette.textMuted)
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = "Attach photo or video",
+                            tint = if (state.busy || importingAttachment) palette.textFaint else palette.textMuted,
+                        )
                     }
                     BasicTextField(
                         value = draft,
@@ -269,7 +377,7 @@ fun ChatScreen(
                         modifier = Modifier.weight(1f).heightIn(min = 24.dp, max = 120.dp),
                         decorationBox = { inner ->
                             Box {
-                                if (draft.isEmpty() && attachment == null) {
+                                if (draft.isEmpty() && pendingAttachments.isEmpty()) {
                                     Text(
                                         "Message ${Agent.fromId(state.agentId).label}…",
                                         style = MaterialTheme.typography.bodyLarge,
@@ -293,13 +401,14 @@ fun ChatScreen(
                             onClick = {
                                 viewModel.send(draft)
                                 draft = ""
+                                attachError = null
                             },
-                            enabled = draft.isNotBlank(),
+                            enabled = draft.isNotBlank() || pendingAttachments.isNotEmpty(),
                         ) {
                             Icon(
                                 Icons.Filled.Send,
                                 contentDescription = "Send",
-                                tint = if (draft.isBlank()) palette.textFaint else palette.accent,
+                                tint = if (draft.isBlank() && pendingAttachments.isEmpty()) palette.textFaint else palette.accent,
                             )
                         }
                     }

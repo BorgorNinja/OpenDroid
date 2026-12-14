@@ -130,6 +130,24 @@ object WireParser {
                 id = id, kind = MessageKind.User,
                 text = str(o["text"]) ?: "",
                 timeCreated = created, finished = true,
+                parts = arr(o["attachments"]).orEmpty().mapIndexedNotNull { index, el ->
+                    val a = obj(el) ?: return@mapIndexedNotNull null
+                    val kind = runCatching { AttachmentKind.valueOf(str(a["kind"]).orEmpty()) }.getOrNull()
+                        ?: return@mapIndexedNotNull null
+                    AttachmentPart(
+                        id = str(a["id"]) ?: "attachment-$index",
+                        kind = kind,
+                        name = str(a["name"]).orEmpty(),
+                        path = str(a["path"]).orEmpty(),
+                        mime = str(a["mime"]).orEmpty(),
+                        byteSize = num(a["byteSize"])?.toLong() ?: 0L,
+                        width = num(a["width"])?.toInt() ?: 0,
+                        height = num(a["height"])?.toInt() ?: 0,
+                        durationMs = num(a["durationMs"])?.toLong() ?: 0L,
+                        thumbnailPath = str(a["thumbnailPath"]).orEmpty(),
+                        framePaths = arr(a["framePaths"]).orEmpty().mapNotNull { str(it) },
+                    )
+                },
             )
             "assistant" -> {
                 val parts = arr(o["content"]).orEmpty().mapIndexed { index, el ->

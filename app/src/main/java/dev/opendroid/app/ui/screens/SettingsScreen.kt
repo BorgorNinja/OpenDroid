@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opendroid.app.BuildConfig
 import dev.opendroid.app.data.Updater
 import dev.opendroid.app.data.settings.AppSettings
+import dev.opendroid.app.data.tools.Workspace
 import dev.opendroid.app.domain.Agent
 import dev.opendroid.app.domain.AppMode
 import dev.opendroid.app.domain.ModelItem
@@ -257,10 +258,46 @@ fun SettingsScreen(
                         ) { Text("Test key") }
                     }
                     Text(
-                        "Chats are saved on this device only. The model can only talk — file/shell tools need “My computer” mode below.",
+                        "Chats are saved on this device only. On-device tools (files, shell, web) run in the app sandbox below; writes and commands ask first unless auto-approved.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textFaint,
                     )
+                    SectionTitle("Tools (on-device)")
+                    SettingSwitchRow(
+                        title = "Tools enabled",
+                        subtitle = "Allow the model to use on-device file, shell, search and web tools",
+                        checked = settings.toolsEnabled,
+                        onCheckedChange = { viewModel.setToolsEnabled(it) },
+                    )
+                    SettingSwitchRow(
+                        title = "Auto-approve writes & commands",
+                        subtitle = "Off = file writes, edits and shell commands ask first (reads/search/web are always allowed)",
+                        checked = settings.toolsAutoApprove,
+                        onCheckedChange = { viewModel.setToolsAutoApprove(it) },
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.large)
+                            .background(palette.layer1)
+                            .border(1.dp, palette.border, MaterialTheme.shapes.large)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Workspace", style = MaterialTheme.typography.titleSmall, color = palette.textBase)
+                            Text(
+                                Workspace.dir(LocalContext.current).absolutePath,
+                                style = MonoStyle,
+                                color = palette.textMuted,
+                            )
+                            Text(
+                                "Files the model can read/write live here — browse via USB/file manager (Android/data/dev.opendroid.../files/workspace)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textMuted,
+                            )
+                        }
+                    }
                     if (showModelSheet) {
                         GoModelSheet(
                             models = ui.models,

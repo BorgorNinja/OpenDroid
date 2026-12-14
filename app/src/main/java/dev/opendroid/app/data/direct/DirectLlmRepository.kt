@@ -2,10 +2,20 @@ package dev.opendroid.app.data.direct
 
 import android.content.Context
 import dev.opendroid.app.data.AgentRepository
+import dev.opendroid.app.data.attachments.AttachmentStore
 import dev.opendroid.app.data.local.LocalStore
 import dev.opendroid.app.data.local.LocalStoreCodec
 import dev.opendroid.app.data.settings.AppSettings
+import dev.opendroid.app.data.tools.DefaultToolExecutor
+import dev.opendroid.app.data.tools.ToolApprovalGate
+import dev.opendroid.app.data.tools.ToolContracts
+import dev.opendroid.app.data.tools.ToolExecutor
+import dev.opendroid.app.data.tools.ToolInvocation
+import dev.opendroid.app.data.tools.ToolOutcome
+import dev.opendroid.app.data.tools.Workspace
 import dev.opendroid.app.domain.Agent
+import dev.opendroid.app.domain.AttachmentKind
+import dev.opendroid.app.domain.AttachmentPart
 import dev.opendroid.app.domain.ChatMessage
 import dev.opendroid.app.domain.DiffFile
 import dev.opendroid.app.domain.MessageKind
@@ -18,8 +28,10 @@ import dev.opendroid.app.domain.ServerEvent
 import dev.opendroid.app.domain.SessionItem
 import dev.opendroid.app.domain.TextPart
 import dev.opendroid.app.domain.ToolPart
+import dev.opendroid.app.domain.WireParser
 import dev.opendroid.app.domain.ToolStatus
 import dev.opendroid.app.domain.parseModelRef
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -95,8 +108,10 @@ object DirectUrls {
  * Streaming events are emitted in the same `session.*` shapes the shared
  * reducer/UI already render for server mode, and sessions persist on-device
  * (see [LocalStore]). The system prompt is the ported upstream assembly
- * ([Prompts]) with **no tools advertised** — on Android the model is a
- * conversational agent; file/shell tools only exist in Server mode.
+ * ([Prompts]); when `settings.toolsEnabled`, OpenAI `tools` are advertised
+ * and streamed `tool_calls` are executed on-device via [DefaultToolExecutor]
+ * (write tools gated by [approvalGate] unless auto-approved), looping for
+ * up to [ToolContracts.MAX_TOOL_ROUNDS] rounds.
  */
 class DirectLlmRepository(
     private val context: Context,
@@ -104,6 +119,7 @@ class DirectLlmRepository(
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
     private val client: OkHttpClient = defaultClient(),
     storeFile: File = File(context.filesDir, "standalone_sessions.json"),
+    private val approvalGate: ToolApprovalGate? = null,
 ) : AgentRepository {
 
     private val store = LocalStore(storeFile)
@@ -211,17 +227,26 @@ class DirectLlmRepository(
 
     // ---- prompting ----------------------------------------------------------
 
-    override suspend fun sendPrompt(sessionID: String, text: String) {
+    override suspend fun sendPrompt(sessionID: String, text: String) =
+        sendPromptInternal(sessionID, text, emptyList())
+
+    override suspend fun promptWithAttachments(sessionID: String, text: String, attachments: List<AttachmentPart>) =
+        sendPromptInternal(sessionID, text, attachments)
+
+    private suspend fun sendPromptInternal(sessionID: String, text: String, attachments: List<AttachmentPart>) {
         val now = System.currentTimeMillis()
         val user = ChatMessage(
             id = "msg_" + UUID.randomUUID().toString().replace("-", "").take(20),
             kind = MessageKind.User, text = text, timeCreated = now, finished = true,
+            parts = attachments,
         )
         mutate { data ->
             val sessions = data.sessions.map { session ->
                 if (session.id == sessionID) {
+                    val titleText = text.lineSequence().firstOrNull()?.take(60).orEmpty()
+                        .ifBlank { attachments.firstOrNull()?.name.orEmpty() }
                     session.copy(
-                        title = if (session.title == "New session") text.lineSequence().firstOrNull()?.take(60).orEmpty().ifBlank { session.title } else session.title,
+                        title = if (session.title == "New session") titleText.ifBlank { session.title } else session.title,
                         updatedAt = now,
                     )
                 } else session
@@ -249,6 +274,8 @@ class DirectLlmRepository(
         val session = store.load().sessions.firstOrNull { it.id == sessionID }
         val agentId = session?.agentId ?: s.agentId
         val modelId = session?.modelRef?.takeIf { it.isNotBlank() } ?: s.llmModel
+        val caps = runCatching { GoModelCatalog.byId(modelId) }.getOrNull()
+        val toolsAdvertised = s.toolsEnabled && (caps?.toolCalling != false)
         val assistantID = "msg_" + UUID.randomUUID().toString().replace("-", "").take(20)
 
         fun data(block: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}): JsonObject =
@@ -268,125 +295,446 @@ class DirectLlmRepository(
         })
 
         val systemPrompt = buildSystemPrompt(agentId, modelId)
-        val history = store.load().messages[sessionID].orEmpty()
+        val history: List<JsonObject> = store.load().messages[sessionID].orEmpty()
             .takeLast(40)
-            .mapNotNull { msg ->
-                when (msg.kind) {
-                    MessageKind.User -> "user" to msg.text
-                    MessageKind.Assistant -> {
-                        val t = msg.parts.filterIsInstance<TextPart>().joinToString("\n") { it.text }
-                        if (t.isBlank()) null else "assistant" to t
-                    }
-                    else -> null
-                }
-            }
-        val payload = buildJsonObject {
-            put("model", modelId)
-            put("stream", true)
-            put("messages", JsonArray(listOf(
-                buildJsonObject { put("role", "system"); put("content", systemPrompt) },
-                *history.map { (role, content) ->
-                    buildJsonObject { put("role", role); put("content", content) }
-                }.toTypedArray(),
-            )))
+            .flatMap { msg -> historyMessages(msg, caps) }
+        val payloadMessages = mutableListOf<JsonObject>().apply {
+            add(buildJsonObject { put("role", "system"); put("content", systemPrompt) })
+            addAll(history)
         }
+        val executor: ToolExecutor? = if (toolsAdvertised) DefaultToolExecutor(context) else null
 
         val reasoning = StringBuilder()
         val content = StringBuilder()
-        var reasoningStarted = false
-        var textStarted = false
-        var callRef: Call? = null
-        try {
-            val request = Request.Builder()
-                .url(DirectUrls.chatCompletionsUrl(s.llmBaseUrl))
-                .header("Authorization", "Bearer ${s.llmApiKey}")
-                .header("x-opencode-session", sessionID)
-                .header("Accept", "text/event-stream")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            val call = client.newCall(request)
-            callRef = call
-            synchronized(lock) { activeCalls[sessionID] = call }
-            withContext(Dispatchers.IO) {
-                call.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        val body = response.body?.string().orEmpty()
-                        throw IOException("HTTP ${response.code}: ${body.take(300)}")
-                    }
-                    val source = response.body?.source() ?: throw IOException("Empty response")
-                    val dataLines = StringBuilder()
-                    fun flush() {
-                        val block = dataLines.toString().trim()
-                        dataLines.clear()
-                        if (block.isEmpty() || block == "[DONE]") return
-                        val obj = try {
-                            json.parseToJsonElement(block) as? JsonObject ?: return
-                        } catch (_: Exception) { return }
-                        val delta = (((obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("delta") as? JsonObject) ?: return
-                        val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.content
-                            ?: (delta["reasoning"] as? JsonPrimitive)?.content
-                        val textDelta = (delta["content"] as? JsonPrimitive)?.content
-                        if (!reasoningDelta.isNullOrEmpty()) {
-                            if (!reasoningStarted) {
-                                reasoningStarted = true
-                                emit(event("session.reasoning.started") {
-                                    put("assistantMessageID", assistantID); put("ordinal", 0)
+        val toolParts = mutableListOf<ToolPart>()
+        // Reducer addresses text/reasoning positionally by ordinal and appends
+        // tool parts at the end, so assign ordinals in live append order:
+        // text first seen after tool cards must not reuse ordinal 1 and
+        // clobber a tool part.
+        var reasoningOrdinal = -1
+        var textOrdinal = -1
+        var livePartCount = 0
+        var failure: Exception? = null
+        var round = 0
+        var toolsDisabledByFallback = false
+
+        while (true) {
+            val roundToolsAdvertised = toolsAdvertised && !toolsDisabledByFallback
+            val payload = buildRequestPayload(modelId, payloadMessages, roundToolsAdvertised, agentId)
+            val roundCalls = sortedMapOf<Int, AccCall>()
+            val roundTextStart = content.length
+            var callRef: Call? = null
+            try {
+                val request = Request.Builder()
+                    .url(DirectUrls.chatCompletionsUrl(s.llmBaseUrl))
+                    .header("Authorization", "Bearer ${s.llmApiKey}")
+                    .header("x-opencode-session", sessionID)
+                    .header("Accept", "text/event-stream")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                val call = client.newCall(request)
+                callRef = call
+                synchronized(lock) { activeCalls[sessionID] = call }
+                withContext(Dispatchers.IO) {
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) {
+                            val body = response.body?.string().orEmpty()
+                            throw IOException("HTTP ${response.code}: ${body.take(300)}")
+                        }
+                        val source = response.body?.source() ?: throw IOException("Empty response")
+                        val dataLines = StringBuilder()
+                        fun flush() {
+                            val block = dataLines.toString().trim()
+                            dataLines.clear()
+                            if (block.isEmpty() || block == "[DONE]") return
+                            val obj = try {
+                                json.parseToJsonElement(block) as? JsonObject ?: return
+                            } catch (_: Exception) { return }
+                            val choice = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return
+                            val delta = (choice["delta"] ?: choice["message"]) as? JsonObject ?: return
+                            val reasoningDelta = (delta["reasoning_content"] as? JsonPrimitive)?.content
+                                ?: (delta["reasoning"] as? JsonPrimitive)?.content
+                            val textDelta = (delta["content"] as? JsonPrimitive)?.content
+                            if (!reasoningDelta.isNullOrEmpty()) {
+                                if (reasoningOrdinal < 0) {
+                                    reasoningOrdinal = livePartCount++
+                                    emit(event("session.reasoning.started") {
+                                        put("assistantMessageID", assistantID); put("ordinal", reasoningOrdinal)
+                                    })
+                                }
+                                reasoning.append(reasoningDelta)
+                                emit(event("session.reasoning.delta") {
+                                    put("assistantMessageID", assistantID); put("ordinal", reasoningOrdinal); put("delta", reasoningDelta)
                                 })
                             }
-                            reasoning.append(reasoningDelta)
-                            emit(event("session.reasoning.delta") {
-                                put("assistantMessageID", assistantID); put("ordinal", 0); put("delta", reasoningDelta)
-                            })
-                        }
-                        if (!textDelta.isNullOrEmpty()) {
-                            if (!textStarted) {
-                                textStarted = true
-                                emit(event("session.text.started") {
-                                    put("assistantMessageID", assistantID); put("ordinal", 1)
+                            if (!textDelta.isNullOrEmpty()) {
+                                if (textOrdinal < 0) {
+                                    textOrdinal = livePartCount++
+                                    emit(event("session.text.started") {
+                                        put("assistantMessageID", assistantID); put("ordinal", textOrdinal)
+                                    })
+                                }
+                                content.append(textDelta)
+                                emit(event("session.text.delta") {
+                                    put("assistantMessageID", assistantID); put("ordinal", textOrdinal); put("delta", textDelta)
                                 })
                             }
-                            content.append(textDelta)
-                            emit(event("session.text.delta") {
-                                put("assistantMessageID", assistantID); put("ordinal", 1); put("delta", textDelta)
-                            })
+                            val toolCallChunks: List<JsonObject> = when (val el = delta["tool_calls"]) {
+                                is JsonArray -> el.mapNotNull { it as? JsonObject }
+                                is JsonObject -> listOf(el)
+                                else -> emptyList()
+                            }
+                            for (chunk in toolCallChunks) {
+                                val chunkId = (chunk["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                                val index = (chunk["index"] as? JsonPrimitive)?.content?.toIntOrNull()
+                                    ?: chunkId?.let { id -> roundCalls.entries.firstOrNull { it.value.id == id }?.key }
+                                    ?: roundCalls.size
+                                val acc = roundCalls.getOrPut(index) { AccCall() }
+                                if (chunkId != null && acc.id.isBlank()) acc.id = chunkId
+                                if (acc.id.isBlank()) acc.id = "call_${round}_$index"
+                                val fn = chunk["function"] as? JsonObject
+                                val chunkName = (fn?.get("name") as? JsonPrimitive)?.content
+                                if (!chunkName.isNullOrEmpty()) {
+                                    acc.name = when {
+                                        acc.name.isEmpty() || chunkName == acc.name -> chunkName
+                                        chunkName.startsWith(acc.name) -> chunkName
+                                        acc.name.endsWith(chunkName) -> acc.name
+                                        else -> acc.name + chunkName
+                                    }
+                                }
+                                val argsEl = fn?.get("arguments")
+                                val argsDelta = when (argsEl) {
+                                    is JsonPrimitive -> argsEl.content
+                                    is JsonObject, is JsonArray -> argsEl.toString()
+                                    else -> ""
+                                }
+                                if (argsEl is JsonObject || argsEl is JsonArray) acc.args.setLength(0)
+                                if (!acc.started) {
+                                    acc.started = true
+                                    livePartCount++
+                                    emit(event("session.tool.input.started") {
+                                        put("assistantMessageID", assistantID); put("id", acc.id)
+                                        put("name", acc.name.ifBlank { "tool" })
+                                    })
+                                }
+                                if (argsDelta.isNotEmpty()) {
+                                    acc.args.append(argsDelta)
+                                    emit(event("session.tool.input.delta") {
+                                        put("assistantMessageID", assistantID); put("id", acc.id); put("delta", argsDelta)
+                                    })
+                                }
+                            }
+                        }
+                        while (!source.exhausted()) {
+                            val line = source.readUtf8Line() ?: break
+                            when {
+                                line.isBlank() -> flush()
+                                line.startsWith("data:") -> dataLines.append(line.removePrefix("data:").trimStart()).append("\n")
+                            }
+                        }
+                        flush()
+                    }
+                }
+            } catch (e: CancellationException) {
+                synchronized(lock) { if (activeCalls[sessionID] === callRef) activeCalls.remove(sessionID) }
+                throw e
+            } catch (e: Exception) {
+                failure = e
+            }
+            synchronized(lock) { if (activeCalls[sessionID] === callRef) activeCalls.remove(sessionID) }
+            if (failure != null) {
+                val isHttp400 = failure.message?.startsWith("HTTP 400") == true
+                if (isHttp400 && roundToolsAdvertised && !toolsDisabledByFallback) {
+                    toolsDisabledByFallback = true
+                    failure = null
+                    continue
+                }
+                break
+            }
+
+            for ((_, acc) in roundCalls) {
+                emit(event("session.tool.input.ended") {
+                    put("assistantMessageID", assistantID); put("id", acc.id)
+                    put("name", acc.name.ifBlank { "tool" }); put("text", acc.args.toString())
+                    parseArgsObject(acc.args.toString())?.let { put("input", it) }
+                })
+            }
+
+            if (roundCalls.isEmpty()) break
+            if (executor == null) break
+            if (round >= ToolContracts.MAX_TOOL_ROUNDS) {
+                for ((_, acc) in roundCalls) {
+                    val errText = "max tool rounds exceeded"
+                    val argString = acc.args.toString()
+                    emit(event("session.tool.failed") {
+                        put("assistantMessageID", assistantID); put("id", acc.id)
+                        put("error", buildJsonObject { put("message", errText); put("name", "MaxToolRoundsExceeded") })
+                        put("content", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", errText) })))
+                    })
+                    toolParts += ToolPart(
+                        id = acc.id, name = acc.name.ifBlank { "tool" }, status = ToolStatus.Error,
+                        inputText = argString,
+                        inputPretty = parseArgsObject(argString)?.let { WireParser.prettyJson(it) } ?: "",
+                        error = errText,
+                    )
+                }
+                break
+            }
+            if (toolsDisabledByFallback) break
+            val exec = executor
+
+            val roundResults = mutableListOf<Pair<AccCall, String>>()
+            for ((_, acc) in roundCalls) {
+                val argString = acc.args.toString()
+                val parsedArgs = parseArgsObject(argString)
+                val prettyArgs = parsedArgs?.let { WireParser.prettyJson(it) } ?: ""
+                val toolName = acc.name.ifBlank { "tool" }
+                var resultText = ""
+                if (parsedArgs == null) {
+                    resultText = "Invalid tool arguments JSON: $argString"
+                    emit(event("session.tool.failed") {
+                        put("assistantMessageID", assistantID); put("id", acc.id)
+                        put("error", buildJsonObject { put("message", resultText); put("name", "InvalidArguments") })
+                        put("content", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", resultText) })))
+                    })
+                    toolParts += ToolPart(
+                        id = acc.id, name = toolName, status = ToolStatus.Error,
+                        inputText = argString, error = resultText,
+                    )
+                } else {
+                    val needsApproval = !s.toolsAutoApprove && toolName !in ToolContracts.readOnlyNames
+                    val approved = if (!needsApproval) true else try {
+                        approvalGate?.approve(toolName, argString.take(500)) ?: false
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                    if (!approved) {
+                        resultText = "User denied this tool call."
+                        emit(event("session.tool.failed") {
+                            put("assistantMessageID", assistantID); put("id", acc.id)
+                            put("error", buildJsonObject { put("message", resultText); put("name", "PermissionDenied") })
+                        })
+                        toolParts += ToolPart(
+                            id = acc.id, name = toolName, status = ToolStatus.Error,
+                            inputText = argString, inputPretty = prettyArgs, error = resultText,
+                        )
+                    } else {
+                        emit(event("session.tool.called") {
+                            put("assistantMessageID", assistantID); put("id", acc.id)
+                            put("input", parsedArgs); put("executed", true)
+                        })
+                        val outcome = try {
+                            exec.execute(ToolInvocation(id = acc.id, name = toolName, arguments = parsedArgs))
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                            ToolOutcome.Err(e.message ?: e.javaClass.simpleName)
+                        }
+                        when (outcome) {
+                            is ToolOutcome.Ok -> {
+                                resultText = outcome.text
+                                emit(event("session.tool.success") {
+                                    put("assistantMessageID", assistantID); put("id", acc.id)
+                                    put("content", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", outcome.text) })))
+                                    put("executed", true)
+                                })
+                                toolParts += ToolPart(
+                                    id = acc.id, name = toolName, status = ToolStatus.Completed,
+                                    inputText = argString, inputPretty = prettyArgs, output = outcome.text,
+                                )
+                            }
+                            is ToolOutcome.Err -> {
+                                resultText = outcome.message
+                                emit(event("session.tool.failed") {
+                                    put("assistantMessageID", assistantID); put("id", acc.id)
+                                    put("error", buildJsonObject { put("message", outcome.message); put("name", "ToolError") })
+                                    put("content", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", outcome.message) })))
+                                })
+                                toolParts += ToolPart(
+                                    id = acc.id, name = toolName, status = ToolStatus.Error,
+                                    inputText = argString, inputPretty = prettyArgs, error = outcome.message,
+                                )
+                            }
                         }
                     }
-                    while (!source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        when {
-                            line.isBlank() -> flush()
-                            line.startsWith("data:") -> dataLines.append(line.removePrefix("data:").trimStart()).append("\n")
-                        }
+                }
+                roundResults += acc to resultText
+            }
+
+            val roundText = content.substring(roundTextStart).toString()
+            payloadMessages += buildJsonObject {
+                put("role", "assistant")
+                put("content", roundText)
+                if (reasoning.isNotBlank()) put("reasoning_content", reasoning.toString())
+                put("tool_calls", JsonArray(roundCalls.values.map { acc ->
+                    buildJsonObject {
+                        put("id", acc.id); put("type", "function")
+                        put("function", buildJsonObject {
+                            put("name", acc.name.ifBlank { "tool" })
+                            put("arguments", acc.args.toString().ifBlank { "{}" })
+                        })
                     }
-                    flush()
+                }))
+            }
+            for ((acc, resultText) in roundResults) {
+                payloadMessages += buildJsonObject {
+                    put("role", "tool"); put("tool_call_id", acc.id); put("content", resultText)
                 }
             }
-        } catch (e: Exception) {
-            synchronized(lock) { if (activeCalls[sessionID] === callRef) activeCalls.remove(sessionID) }
-            val reason = e.message ?: e.javaClass.simpleName
-            persistAssistant(sessionID, assistantID, agentId, modelId, reasoning.toString(), content.toString(), errorText = "Request failed: $reason")
+            round++
+        }
+
+        val failed = failure
+        if (failed != null) {
+            val reason = failed.message ?: failed.javaClass.simpleName
+            persistAssistant(sessionID, assistantID, agentId, modelId, reasoning.toString(), content.toString(), errorText = "Request failed: $reason", toolParts = toolParts)
             emit(event("session.execution.failed"))
             emit(event("session.idle"))
             return
         }
-        synchronized(lock) { if (activeCalls[sessionID] === callRef) activeCalls.remove(sessionID) }
 
-        if (reasoningStarted) {
+        if (reasoningOrdinal >= 0) {
             emit(event("session.reasoning.ended") {
-                put("assistantMessageID", assistantID); put("ordinal", 0); put("text", reasoning.toString())
+                put("assistantMessageID", assistantID); put("ordinal", reasoningOrdinal); put("text", reasoning.toString())
             })
         }
-        if (textStarted) {
+        if (textOrdinal >= 0) {
             emit(event("session.text.ended") {
-                put("assistantMessageID", assistantID); put("ordinal", 1); put("text", content.toString())
+                put("assistantMessageID", assistantID); put("ordinal", textOrdinal); put("text", content.toString())
             })
         }
-        persistAssistant(sessionID, assistantID, agentId, modelId, reasoning.toString(), content.toString(), errorText = null)
+        persistAssistant(sessionID, assistantID, agentId, modelId, reasoning.toString(), content.toString(), errorText = null, toolParts = toolParts)
         emit(event("session.step.ended") {
             put("assistantMessageID", assistantID); put("finish", "stop")
         })
         emit(event("session.execution.succeeded"))
         emit(event("session.idle"))
+    }
+
+    private class AccCall(var id: String = "", var name: String = "") {
+        val args = StringBuilder()
+        var started = false
+    }
+
+    private fun parseArgsObject(raw: String): JsonObject? {
+        val text = raw.trim().ifBlank { "{}" }
+        return try {
+            json.parseToJsonElement(text) as? JsonObject
+        } catch (_: Exception) { null }
+    }
+
+    private fun buildRequestPayload(modelId: String, messages: List<JsonObject>, toolsEnabled: Boolean, agentId: String): JsonObject =
+        buildJsonObject {
+            put("model", modelId)
+            put("stream", true)
+            put("messages", JsonArray(messages))
+            if (toolsEnabled) {
+                val specsToAdvertise = if (agentId == "plan" || agentId == "explore") {
+                    ToolContracts.specs.filter { it.name in ToolContracts.readOnlyNames }
+                } else {
+                    ToolContracts.specs
+                }
+                put("tools", JsonArray(specsToAdvertise.map { spec ->
+                    buildJsonObject {
+                        put("type", "function")
+                        put("function", buildJsonObject {
+                            put("name", spec.name)
+                            put("description", spec.description)
+                            put("parameters", spec.parameters)
+                        })
+                    }
+                }))
+                put("tool_choice", "auto")
+            }
+        }
+
+    private fun textJson(text: String): JsonObject = buildJsonObject {
+        put("type", "text"); put("text", text)
+    }
+
+    private fun imageJson(dataUri: String): JsonObject = buildJsonObject {
+        put("type", "image_url")
+        put("image_url", buildJsonObject { put("url", dataUri) })
+    }
+
+    private fun userContent(msg: ChatMessage, caps: ModelItem?): JsonElement {
+        val attachments = msg.parts.filterIsInstance<AttachmentPart>()
+        if (attachments.isEmpty()) return JsonPrimitive(msg.text)
+        val content = mutableListOf<JsonElement>()
+        if (msg.text.isNotBlank()) content += textJson(msg.text)
+        val notes = mutableListOf<String>()
+        for (att in attachments) {
+            when (att.kind) {
+                AttachmentKind.IMAGE -> {
+                    if (caps != null && !caps.vision) {
+                        content += textJson("[image attached: ${att.name} — current model does not accept images]")
+                    } else {
+                        val uri = runCatching { AttachmentStore.imageDataUri(att) }
+                            .getOrDefault("").takeIf { it.isNotEmpty() }
+                        if (uri != null) content += imageJson(uri)
+                        else notes += "[Image attachment unavailable: ${att.name}]"
+                    }
+                }
+                AttachmentKind.VIDEO -> {
+                    if (caps != null && !caps.vision) {
+                        val dims = if (att.width > 0 && att.height > 0) "${att.width}x${att.height}, " else ""
+                        val dur = if (att.durationMs > 0) "duration ${att.durationMs}ms, " else ""
+                        content += textJson(
+                            "[Video attachment: ${att.name} (${att.mime}), $dims$dur" +
+                                "current model does not accept images; no frames included.]",
+                        )
+                    } else {
+                        val frames = runCatching { AttachmentStore.frameDataUris(att) }
+                            .getOrDefault(emptyList()).filter { it.isNotEmpty() }
+                        val dims = if (att.width > 0 && att.height > 0) "${att.width}x${att.height}, " else ""
+                        val dur = if (att.durationMs > 0) "duration ${att.durationMs}ms, " else ""
+                        content += textJson(
+                            "[Video attachment: ${att.name} (${att.mime}), $dims$dur" +
+                                "${frames.size} extracted frame(s) follow as images.]",
+                        )
+                        frames.forEach { content += imageJson(it) }
+                        if (frames.isEmpty()) notes += "[Video frames unavailable for: ${att.name}]"
+                    }
+                }
+            }
+        }
+        notes.forEach { content += textJson(it) }
+        if (content.none { (it as? JsonObject)?.get("type") == JsonPrimitive("text") }) {
+            content.add(0, textJson(msg.text.ifBlank { "[attachment]" }))
+        }
+        return JsonArray(content)
+    }
+
+    private fun historyMessages(msg: ChatMessage, caps: ModelItem?): List<JsonObject> = when (msg.kind) {
+        MessageKind.User -> listOf(buildJsonObject {
+            put("role", "user"); put("content", userContent(msg, caps))
+        })
+        MessageKind.Assistant -> {
+            val text = msg.parts.filterIsInstance<TextPart>().joinToString("\n") { it.text }
+            val reasoningText = msg.parts.filterIsInstance<ReasoningPart>().joinToString("\n") { it.text }
+            val tools = msg.parts.filterIsInstance<ToolPart>().filter { it.id != "error-0" }
+            if (text.isBlank() && tools.isEmpty()) emptyList()
+            else buildList {
+                add(buildJsonObject {
+                    put("role", "assistant"); put("content", text)
+                    if (tools.isNotEmpty()) {
+                        if (reasoningText.isNotBlank()) put("reasoning_content", reasoningText)
+                        put("tool_calls", JsonArray(tools.map { part ->
+                            buildJsonObject {
+                                put("id", part.id); put("type", "function")
+                                put("function", buildJsonObject {
+                                    put("name", part.name)
+                                    put("arguments", part.inputText.ifBlank { part.inputPretty }.ifBlank { "{}" })
+                                })
+                            }
+                        }))
+                    }
+                })
+                tools.forEach { part ->
+                    add(buildJsonObject {
+                        put("role", "tool"); put("tool_call_id", part.id)
+                        put("content", part.output.ifBlank { part.error.orEmpty() })
+                    })
+                }
+            }
+        }
+        else -> emptyList()
     }
 
     private fun buildSystemPrompt(agentId: String, modelId: String): String {
@@ -402,12 +750,18 @@ class DirectLlmRepository(
             isGitRepo = false,
             tmpDir = context.cacheDir.absolutePath,
         )
-        return base.trimEnd() + "\n\n" + env
+        val guidance = if (settings().toolsEnabled) {
+            runCatching { Prompts.toolGuidance(Workspace.dir(context).absolutePath) }
+                .getOrDefault("").trim()
+        } else ""
+        return listOf(base.trimEnd(), env, guidance).filter { it.isNotBlank() }
+            .joinToString("\n\n")
     }
 
-    private fun persistAssistant(sessionID: String, id: String, agentId: String, modelId: String, linkedReasoning: String, text: String, errorText: String?) {
+    private fun persistAssistant(sessionID: String, id: String, agentId: String, modelId: String, linkedReasoning: String, text: String, errorText: String?, toolParts: List<ToolPart> = emptyList()) {
         val parts = mutableListOf<Part>()
         if (linkedReasoning.isNotBlank()) parts += ReasoningPart("reasoning-0", linkedReasoning, completed = true)
+        parts += toolParts
         if (errorText != null) {
             parts += ToolPart(
                 id = "error-0", name = "request", status = ToolStatus.Error, error = errorText,
@@ -453,10 +807,20 @@ class DirectLlmRepository(
                         is ToolPart -> buildJsonObject {
                             put("type", "tool"); put("id", part.id); put("name", part.name)
                             put("state", buildJsonObject {
-                                put("status", if (part.status == ToolStatus.Error) "error" else "completed")
-                                put("input", buildJsonObject { })
+                                put("status", when (part.status) {
+                                    ToolStatus.Completed -> "completed"
+                                    ToolStatus.Error -> "error"
+                                    ToolStatus.Running -> "running"
+                                    ToolStatus.Streaming -> "streaming"
+                                })
+                                put("input", parseArgsObject(part.inputPretty.ifBlank { part.inputText }) ?: buildJsonObject { })
                                 part.error?.let { put("error", buildJsonObject { put("message", it) }) }
-                                put("content", JsonArray(emptyList()))
+                                put("content", JsonArray(
+                                    if (part.output.isNotBlank()) listOf(buildJsonObject {
+                                        put("type", "text"); put("text", part.output)
+                                    }) else emptyList(),
+                                ))
+                                part.title?.let { put("title", it) }
                             })
                         }
                         else -> buildJsonObject { put("type", "text"); put("text", "") }
@@ -472,6 +836,18 @@ class DirectLlmRepository(
             put("info", buildJsonObject {
                 put("id", user.id); put("type", "user"); put("text", user.text)
                 put("time", buildJsonObject { put("created", user.timeCreated) })
+                val attachments = user.parts.filterIsInstance<AttachmentPart>()
+                if (attachments.isNotEmpty()) {
+                    put("attachments", JsonArray(attachments.map { att ->
+                        buildJsonObject {
+                            put("id", att.id); put("type", "attachment"); put("kind", att.kind.name)
+                            put("name", att.name); put("path", att.path); put("mime", att.mime)
+                            put("byteSize", att.byteSize); put("width", att.width); put("height", att.height)
+                            put("durationMs", att.durationMs); put("thumbnailPath", att.thumbnailPath)
+                            put("framePaths", JsonArray(att.framePaths.map { JsonPrimitive(it) }))
+                        }
+                    }))
+                }
             })
         }))
     }

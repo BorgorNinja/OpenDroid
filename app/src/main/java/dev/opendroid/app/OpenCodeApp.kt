@@ -8,6 +8,7 @@ import dev.opendroid.app.data.remote.RemoteAgentRepository
 import dev.opendroid.app.data.settings.AppSettings
 import dev.opendroid.app.data.settings.SettingsRepository
 import dev.opendroid.app.domain.AppMode
+import dev.opendroid.app.viewmodel.ToolApprovalBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,10 +27,12 @@ class AppContainer(application: Application) {
     val demoRepository: AgentRepository = DemoAgentRepository(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     )
+    val toolApprovalBus = ToolApprovalBus()
     val directRepository: DirectLlmRepository = DirectLlmRepository(
         context = applicationContext,
         settings = { settings.settings.value },
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        approvalGate = toolApprovalBus,
     )
     val remoteRepository: RemoteAgentRepository =
         RemoteAgentRepository(settings = { settings.settings.value })

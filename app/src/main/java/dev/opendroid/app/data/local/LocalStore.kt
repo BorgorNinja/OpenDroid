@@ -1,5 +1,7 @@
 package dev.opendroid.app.data.local
 
+import dev.opendroid.app.domain.AttachmentKind
+import dev.opendroid.app.domain.AttachmentPart
 import dev.opendroid.app.domain.ChatMessage
 import dev.opendroid.app.domain.MessageKind
 import dev.opendroid.app.domain.Part
@@ -126,6 +128,13 @@ object LocalStoreCodec {
                 put("output", p.output); p.error?.let { put("error", it) }
                 p.title?.let { put("title", it) }
             }
+            is AttachmentPart -> {
+                put("type", "attachment"); put("kind", p.kind.name)
+                put("name", p.name); put("path", p.path); put("mime", p.mime)
+                put("byteSize", p.byteSize); put("width", p.width); put("height", p.height)
+                put("durationMs", p.durationMs); put("thumbnailPath", p.thumbnailPath)
+                put("framePaths", JsonArray(p.framePaths.map { JsonPrimitive(it) }))
+            }
             is UnknownPart -> { put("type", "unknown"); put("kind", p.kind); put("raw", p.raw) }
         }
     }
@@ -145,6 +154,24 @@ object LocalStoreCodec {
                 error = o.str("error"),
                 title = o.str("title"),
             )
+            "attachment" -> {
+                val kind = runCatching { AttachmentKind.valueOf(o.str("kind").orEmpty()) }
+                    .getOrNull() ?: return null
+                AttachmentPart(
+                    id = id, kind = kind,
+                    name = o.str("name").orEmpty(),
+                    path = o.str("path").orEmpty(),
+                    mime = o.str("mime").orEmpty(),
+                    byteSize = o.long("byteSize"),
+                    width = o.int("width"),
+                    height = o.int("height"),
+                    durationMs = o.long("durationMs"),
+                    thumbnailPath = o.str("thumbnailPath").orEmpty(),
+                    framePaths = (o["framePaths"] as? JsonArray).orEmpty().mapNotNull { el ->
+                        (el as? JsonPrimitive)?.content
+                    },
+                )
+            }
             else -> UnknownPart(id, o.str("kind") ?: o.str("type") ?: "unknown", o.str("raw").orEmpty())
         }
     }
@@ -154,6 +181,9 @@ object LocalStoreCodec {
 
     private fun JsonObject.long(key: String): Long =
         (this[key] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+
+    private fun JsonObject.int(key: String): Int =
+        (this[key] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
 
     private fun JsonObject.bool(key: String): Boolean =
         (this[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false

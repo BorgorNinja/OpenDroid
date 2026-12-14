@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# A newer push supersedes a still-running build (avoids nightly publish races).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,11 +26,25 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      # Stable debug signing key across CI runs so APKs can install over
+      # each other (runners are ephemeral; without this every build is
+      # signed differently). Interim until KEYSTORE_* secrets are set —
+      # see README "Updating". Cache seeded by the first main build.
+      - name: Restore stable debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: opendroid-debug-keystore-v1
+
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Assemble debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          ./gradlew assembleDebug --stacktrace \
+            -PupdateRepository=${{ github.repository }} \
+            -PappVersionName="0.3.0-nightly" \
+            -PappVersionCode=2500
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -47,9 +66,11 @@ jobs:
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/OpenDroid-nightly.apk
-          gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          fi
           gh release create nightly dist/OpenDroid-nightly.apk \
-            --repo "$GITHUB_REPOSITORY" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Nightly (main)" \
             --prerelease \
             --notes "Rolling build of \`main\` — replaced on every successful push.

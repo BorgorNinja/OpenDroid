@@ -49,6 +49,18 @@ object Prompts {
         return instructions.joinToString("\n")
     }
 
+    fun toolGuidance(workspacePath: String): String =
+        """
+        You run on the user's Android phone; your workspace is $workspacePath.
+        Use tools to inspect and modify files in the workspace and to use the web instead of guessing.
+        Paths must be relative to the workspace and cannot escape it.
+        Available tools: list_files, read_file, write_file, edit_file, search_files, glob_files, web_search, web_fetch, execute_command, device_info.
+        Prefer reading and searching before editing; use web_search before web_fetch.
+        The shell (execute_command) is Android /system/bin/sh (toybox), cwd=workspace, with no root access.
+        Explain results briefly.
+        Image and video attachments appear inline in user messages; reference them naturally.
+        """.trimIndent()
+
     fun render(prompt: String, tools: Set<String>): String =
         prompt.replace("\${OPENCODE_TOOL_GUIDANCE}", toolGuidance(tools))
 

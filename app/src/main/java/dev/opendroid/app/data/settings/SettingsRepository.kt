@@ -38,6 +38,10 @@ data class AppSettings(
     /** "provider/model" or empty for the server's default model (Server mode). */
     val modelRef: String = "",
     val themeMode: AppThemeMode = AppThemeMode.System,
+    /** On-device tools (files/shell/search/web) in Standalone mode. */
+    val toolsEnabled: Boolean = true,
+    /** When true, tool writes/edits/commands run without asking first. */
+    val toolsAutoApprove: Boolean = false,
 ) {
     val hasServer: Boolean get() = serverUrl.isNotBlank()
     val hasLlmKey: Boolean get() = llmApiKey.isNotBlank()
@@ -82,6 +86,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
             modelRef = prefs[KEY_MODEL].orEmpty(),
             themeMode = runCatching { AppThemeMode.valueOf(prefs[KEY_THEME].orEmpty()) }
                 .getOrElse { AppThemeMode.System },
+            toolsEnabled = prefs[KEY_TOOLS_ENABLED] ?: true,
+            toolsAutoApprove = prefs[KEY_TOOLS_AUTO_APPROVE] ?: false,
         )
     }.stateIn(scope, SharingStarted.Eagerly, AppSettings(mode = AppMode.Demo))
 
@@ -99,6 +105,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
             prefs[KEY_AGENT] = next.agentId
             prefs[KEY_MODEL] = next.modelRef
             prefs[KEY_THEME] = next.themeMode.name
+            prefs[KEY_TOOLS_ENABLED] = next.toolsEnabled
+            prefs[KEY_TOOLS_AUTO_APPROVE] = next.toolsAutoApprove
         }
     }
 
@@ -121,6 +129,8 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
     suspend fun setAgent(agentId: String) = save { it.copy(agentId = agentId) }
     suspend fun setModel(modelRef: String) = save { it.copy(modelRef = modelRef) }
     suspend fun setThemeMode(mode: AppThemeMode) = save { it.copy(themeMode = mode) }
+    suspend fun setToolsEnabled(enabled: Boolean) = save { it.copy(toolsEnabled = enabled) }
+    suspend fun setToolsAutoApprove(autoApprove: Boolean) = save { it.copy(toolsAutoApprove = autoApprove) }
 
     private companion object {
         val KEY_MODE = stringPreferencesKey("mode")
@@ -133,5 +143,7 @@ class SettingsRepository(context: Context, scope: CoroutineScope) {
         val KEY_AGENT = stringPreferencesKey("agent_id")
         val KEY_MODEL = stringPreferencesKey("model_ref")
         val KEY_THEME = stringPreferencesKey("theme_mode")
+        val KEY_TOOLS_ENABLED = booleanPreferencesKey("tools_enabled")
+        val KEY_TOOLS_AUTO_APPROVE = booleanPreferencesKey("tools_auto_approve")
     }
 }
