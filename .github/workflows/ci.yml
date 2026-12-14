@@ -36,6 +36,18 @@ jobs:
           path: ~/.android/debug.keystore
           key: opendroid-debug-keystore-v1
 
+      - name: Ensure debug keystore exists
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          ls -la "$HOME/.android/debug.keystore"
+
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
